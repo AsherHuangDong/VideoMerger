@@ -65,6 +65,7 @@ from merge_core import (
     render_name_template,
     run_merge,
     scan_folder_videos,
+    scan_name_candidates,
     select_base_spec,
     select_h264_spec,
     select_mergeable_paths,
@@ -412,6 +413,7 @@ class VideoMergerApp:
         view_menu.add_checkbutton(label="运行日志", variable=self.log_menu_var, command=self.toggle_log)
         view_menu.add_separator()
         view_menu.add_command(label="历史记录…", command=self.open_history_dialog)
+        view_menu.add_command(label="命名预览…", command=self.open_name_preview)
 
         settings_menu = tk.Menu(menubar, tearoff=0)
         menubar.add_cascade(label="设置(S)", menu=settings_menu)
@@ -501,6 +503,8 @@ class VideoMergerApp:
         self.retry_btn.pack(side=tk.LEFT)
         self.history_btn = ttk.Button(bar3, text="历史记录", command=self.open_history_dialog, width=9)
         self.history_btn.pack(side=tk.LEFT, padx=(6, 0))
+        self.name_preview_btn = ttk.Button(bar3, text="命名预览", command=self.open_name_preview, width=9)
+        self.name_preview_btn.pack(side=tk.LEFT, padx=(6, 0))
         self.cancel_btn = ttk.Button(bar3, text="取消", command=self.cancel_merge, state=tk.DISABLED, width=6)
         self.cancel_btn.pack(side=tk.LEFT, padx=6)
         self.pause_task_btn = ttk.Button(bar3, text="暂停", command=self.pause_selected_tasks, width=6)
@@ -4937,6 +4941,112 @@ class VideoMergerApp:
                 continue
             result.append(i)
         return result
+
+    def _name_preview_candidates(self) -> list[tuple[str, str]]:
+        """命名预览候选：返回 ``(素材组说明, 候选完整路径)``。
+
+        当前列表按自动分组规则拆批；只归为一组（或播放列表）时按单批默认名
+        （走命名模板 / 系列名规则）。队列中已有任务的成片一并纳入重名对照。
+        """
+        candidates: list[tuple[str, str]] = []
+        if self.mode_var.get() == "playlist":
+            if self.paths:
+                candidates.append(("当前列表", self.default_output_path()))
+        else:
+            groups = group_paths_by_name(self.paths)
+            folder = self.archive_folder() if self.archive_var.get() else self.default_output_dir()
+            if len(groups) <= 1:
+                if len(self.paths) >= 2:
+                    candidates.append(("当前列表", self.default_output_path()))
+            else:
+                for key, members in groups:
+                    if len(members) < 2:
+                        continue
+                    base = build_series_name(members, key) or key
+                    base = re.sub(r'[<>:"/\\|?*]', "_", base).strip() or "分组"
+                    candidates.append((key, str(Path(folder) / f"{base}.mp4")))
+        for task in self.tasks:
+            if task.output:
+                candidates.append((f"队列任务 · {task.label}", task.output))
+        return candidates
+
+    def open_name_preview(self) -> None:
+        """命名预览窗口：出片前列出整批候选成片名，标注重名与非法字符。"""
+        existing = getattr(self, "name_preview_win", None)
+        if existing is not None:
+            try:
+                if existing.winfo_exists():
+                    existing.deiconify()
+                    existing.lift()
+                    return
+            except tk.TclError:
+                pass
+
+        win = tk.Toplevel(self.root)
+        self.name_preview_win = win
+        win.title("命名预览 · 视频无损合并")
+        win.transient(self.root)
+        win.geometry("820x460")
+        body = ttk.Frame(win, padding=(14, 12))
+        body.pack(fill=tk.BOTH, expand=True)
+        ttk.Label(body, text="命名预览", style="Title.TLabel").pack(anchor=tk.W)
+        ttk.Label(
+            body,
+            text="出片前预览整批候选成片名；标红 = 与其他候选重名，含非法字符会被自动替换。",
+            style="Hint.TLabel",
+        ).pack(anchor=tk.W, pady=(2, 8))
+
+        tree_box = ttk.Frame(body)
+        tree = ttk.Treeview(
+            tree_box, columns=("group", "name", "status"),
+            show="headings", selectmode="extended",
+        )
+        for key, text, width, anchor in (
+            ("group", "素材组", 220, tk.W), ("name", "候选成片名", 380, tk.W),
+            ("status", "状态", 120, tk.CENTER),
+        ):
+            tree.heading(key, text=text)
+            tree.column(key, width=width, anchor=anchor)
+        tree.tag_configure("duplicate", foreground="#c62828")
+        tree.tag_configure("illegal", foreground="#c62828")
+        scroll = ttk.Scrollbar(tree_box, orient=tk.VERTICAL, command=tree.yview)
+        tree.configure(yscrollcommand=scroll.set)
+        tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        scroll.pack(side=tk.RIGHT, fill=tk.Y)
+
+        buttons = ttk.Frame(body)
+        count_lbl = ttk.Label(body, style="Hint.TLabel")
+
+        candidates = self._name_preview_candidates()
+        scanned = scan_name_candidates([path for _, path in candidates])
+        dup = sum(1 for s in scanned if s["duplicate"])
+        illegal = sum(1 for s in scanned if s["illegal"])
+        for (label, _), item in zip(candidates, scanned):
+            tags: list[str] = []
+            if item["duplicate"]:
+                status = "重名"
+                tags.append("duplicate")
+            elif item["illegal"]:
+                status = "含非法字符"
+                tags.append("illegal")
+            else:
+                status = "正常"
+            tree.insert("", tk.END, values=(label, item["stem"], status), tags=tags)
+        count_lbl.configure(
+            text=f"共 {len(scanned)} 个候选，重名 {dup} 个，含非法字符 {illegal} 个。"
+        )
+
+        ttk.Button(buttons, text="关闭", command=win.destroy, width=8).pack(side=tk.RIGHT)
+
+        # 底部先贴底预留自然高度，表格最后填充中间，避免窗口偏矮把文字裁掉
+        buttons.pack(side=tk.BOTTOM, fill=tk.X, pady=(8, 0))
+        count_lbl.pack(side=tk.BOTTOM, anchor=tk.W, pady=(6, 0))
+        tree_box.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
+
+        def _on_close() -> None:
+            self.name_preview_win = None
+            win.destroy()
+        win.protocol("WM_DELETE_WINDOW", _on_close)
 
     def open_history_dialog(self) -> None:
         """历史记录窗口：查看、播放、重试、清理已收工的任务。"""

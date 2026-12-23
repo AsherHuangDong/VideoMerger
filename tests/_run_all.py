@@ -17,6 +17,7 @@ FILES = [
     "test_folder_filter.py", "test_probe_gate.py", "test_probe_speed.py",
     "test_pause_process.py", "test_cancel_cleanup.py", "test_stability_reload.py", "test_naming_gui.py",
     "test_naming_e2e.py", "test_series_name.py", "test_name_template.py",
+    "test_name_preview.py",
 ]
 log = DIR / "tests" / "_all_tests.log"
 lines = []

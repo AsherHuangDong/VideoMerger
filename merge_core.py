@@ -619,6 +619,33 @@ def render_name_template(template: str, ctx: dict[str, object]) -> str:
     return text.strip(" _-.")
 
 
+def scan_name_candidates(paths: list[str]) -> list[dict]:
+    """批量命名预检：标注候选成片文件名的重名与非法字符。
+
+    入参为候选完整路径列表，返回与之一一对应的结果项：
+
+    ``path`` 原始候选路径；``stem`` 文件名（不含扩展名）；``duplicate`` 规范化后
+    （去扩展名、不区分大小写）与列表中另一候选重名；``illegal`` 原始文件名含
+    非法文件名字符。只做静态标注，不触发去重后缀，便于出片前先暴露冲突。
+    """
+    results: list[dict] = []
+    seen: dict[str, int] = {}
+    for p in paths:
+        stem = Path(p).stem
+        key = stem.lower()
+        seen[key] = seen.get(key, 0) + 1
+        results.append({
+            "path": p,
+            "stem": stem,
+            "duplicate": False,
+            "illegal": bool(_ILLEGAL_NAME_CHARS.search(stem)),
+        })
+    for item in results:
+        if seen[item["stem"].lower()] > 1:
+            item["duplicate"] = True
+    return results
+
+
 def group_key_for(path: str) -> str:
     """Group key = file stem with the trailing sequence number removed.
 
