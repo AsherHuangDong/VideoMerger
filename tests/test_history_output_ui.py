@@ -182,6 +182,17 @@ app.open_history_dialog()
 root.update_idletasks()
 check("历史窗口已创建", app.history_win is not None, True)
 check("历史窗口列出 2 条", len(app.history_tree.get_children()), 2)
+# 底部操作栏文案必须完整（曾因窗口偏矮把按钮栏压到最小高度，文字被裁掉）
+hist_btns = []
+def _collect(w):
+    for c in w.winfo_children():
+        if c.winfo_class() == "TButton":
+            hist_btns.append(str(c["text"]))
+        _collect(c)
+_collect(app.history_win)
+check("历史窗口按钮文案完整", hist_btns,
+      ["播放结果", "打开所在文件夹", "查看原因", "重新执行",
+       "移除记录", "清理已完成", "清空历史", "关闭"])
 app.tasks[0].status = "已取消"
 app._refresh_task_rows()
 app._refresh_history_rows()

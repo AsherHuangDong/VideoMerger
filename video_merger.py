@@ -4955,7 +4955,7 @@ class VideoMergerApp:
         self.history_win = win
         win.title("历史记录 · 视频无损合并")
         win.transient(self.root)
-        win.geometry("920x430")
+        win.geometry("920x540")
         body = ttk.Frame(win, padding=(14, 12))
         body.pack(fill=tk.BOTH, expand=True)
         ttk.Label(body, text="历史记录", style="Title.TLabel").pack(anchor=tk.W)
@@ -4986,7 +4986,6 @@ class VideoMergerApp:
             _var.trace_add("write", lambda *_: self._refresh_history_rows())
 
         tree_box = ttk.Frame(body)
-        tree_box.pack(fill=tk.BOTH, expand=True)
         tree = ttk.Treeview(
             tree_box, columns=("time", "name", "status", "reason", "output"),
             show="headings", selectmode="extended",
@@ -5005,10 +5004,9 @@ class VideoMergerApp:
         self.history_tree = tree
 
         count_var = tk.StringVar(value="")
-        ttk.Label(body, textvariable=count_var, style="Hint.TLabel").pack(anchor=tk.W, pady=(6, 0))
+        count_lbl = ttk.Label(body, textvariable=count_var, style="Hint.TLabel")
 
         buttons = ttk.Frame(body)
-        buttons.pack(fill=tk.X, pady=(8, 0))
 
         def selected_tasks() -> list[MergeTask]:
             result: list[MergeTask] = []
@@ -5111,6 +5109,12 @@ class VideoMergerApp:
         ttk.Button(buttons, text="清理已完成", command=clear_finished, width=11).pack(side=tk.LEFT, padx=(6, 0))
         ttk.Button(buttons, text="清空历史", command=clear_history, width=10).pack(side=tk.LEFT, padx=(6, 0))
         ttk.Button(buttons, text="关闭", command=win.destroy, width=8).pack(side=tk.RIGHT)
+
+        # 底部按钮栏先贴底预留自然高度，计数行排在其上方，表格再填充中间剩余空间；
+        # 否则窗口偏矮时按钮栏会被压到最小高度，文字被裁掉不显示。
+        buttons.pack(side=tk.BOTTOM, fill=tk.X, pady=(8, 0))
+        count_lbl.pack(side=tk.BOTTOM, anchor=tk.W, pady=(6, 0))
+        tree_box.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
 
         tree.bind("<Double-Button-1>", lambda _e: play_selected())
 
