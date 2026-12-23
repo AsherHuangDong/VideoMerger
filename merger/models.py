@@ -52,6 +52,12 @@ class MergeTask:
     effective_frames: int = 0
     # 片段替换任务：素材是本任务临时拼的（原片会出现两次），自动删素材一律不触发
     is_replace: bool = False
+    # 任务类型：merge=合并/替换（既有链路）；crop=片段裁剪（独立成片的多段导出）
+    kind: str = "merge"
+    # kind=crop 时的裁剪计划：每项 {path,start,end,out_path,stem,seg,mode,status}
+    clip_plan: list[dict] = field(default_factory=list)
+    # 裁剪完成后是否把产物加回合并素材列表（仅 crop 任务用）
+    add_back: bool = False
     # 重编码时的缩放方式：plain=直接缩放（宽高比一致）；canvas=等比缩放加黑边
     scale_mode: str = "plain"
     # 这个任务是否要统一画面尺寸（横竖混排时等比缩放 + 补黑边）

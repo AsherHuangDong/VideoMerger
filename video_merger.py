@@ -1993,8 +1993,8 @@ class VideoMergerApp:
     # ---------- P3-1：多源多段片段裁剪（模板命名 + 逐段微调，可回队列） ----------
     def open_segment_export(self) -> None:
         """一个或多个视频各裁多段；模板批量命名 + 清单逐段微调，可独立导出或加回队列。"""
-        if getattr(self, "busy", False) or self.queue_running:
-            messagebox.showinfo("正在处理", "合并进行中，暂时不能裁剪片段。")
+        if getattr(self, "busy", False):
+            messagebox.showinfo("正在处理", "有独占任务在跑，暂时不能裁剪片段。")
             return
         ffmpeg = find_binary("ffmpeg", self.ffmpeg_var.get().strip() or None)
         ffprobe = find_binary(
@@ -2272,72 +2272,34 @@ class VideoMergerApp:
                 crf = 16
             preset = self.preset_var.get()
             use_nvenc = crf != 0 and has_nvenc(ffmpeg)
-            cancel_event = threading.Event()
-            status_var.set(f"开始导出 {len(valid)} 段…")
-            win.update_idletasks()
-
-            def worker() -> None:
-                done = 0
-                failures: list[str] = []
-                produced: list[str] = []
-                for it in plan_items:
-                    if it["status"] != "ok":
-                        continue
-                    info = info_map[it["path"]]
-                    base_spec = select_base_spec([info])
-                    out = it["out_path"]
-                    try:
-                        Path(out).parent.mkdir(parents=True, exist_ok=True)
-                        if mode_var.get() == "copy":
-                            cmd = build_copy_trim_cmd(
-                                it["path"], out, it["start"], it["end"], ffmpeg,
-                                to_end=it["end"] >= (info.video_duration or info.duration or 0.0) - 0.05,
-                                has_audio=bool(info.audio_codec),
-                                fps=info.time_fps, closed_interval=True)
-                        else:
-                            cmd = build_single_reencode_cmd(
-                                it["path"], out, ffmpeg, base_spec, crf=crf, preset=preset,
-                                use_nvenc=use_nvenc, src_fps=info.time_fps or info.fps,
-                                scale_mode="plain", trim_start=it["start"],
-                                trim_duration=it["end"] - it["start"],
-                                has_audio=bool(info.audio_codec),
-                                closed_interval=True)
-                        rc, stderr = run_ffmpeg_step(cmd, cancel_event)
-                        if rc == 0 and Path(out).is_file():
-                            done += 1
-                            produced.append(out)
-                            win.after(0, lambda it=it: plan_tree.item(
-                                str(it["index"]), tags=["ok"]))
-                        else:
-                            failures.append(f"{Path(out).name}: {(stderr or '')[-200:]}")
-                            win.after(0, lambda it=it: plan_tree.item(
-                                str(it["index"]), tags=["bad"]))
-                    except Exception as exc:  # noqa: BLE001
-                        failures.append(f"{Path(out).name}: {exc}")
-                        win.after(0, lambda it=it: plan_tree.item(
-                            str(it["index"]), tags=["bad"]))
-                win.after(0, lambda: finish(done, failures, produced))
-
-            def finish(done: int, failures: list[str], produced: list[str]) -> None:
-                status_var.set(f"完成 {done} 段" + (f"，失败 {len(failures)} 段" if failures else ""))
-                self.append_log(f"片段裁剪：完成 {done} 段"
-                                + (f"，失败 {len(failures)} 段" if failures else ""))
-                if add_back_var.get() and produced:
-                    already = self._queue_path_set()
-                    added = 0
-                    for p in produced:
-                        if self._norm_path(p) not in already:
-                            self.paths.append(p)
-                            added += 1
-                    if added:
-                        self._sort_paths_by_name()
-                        self.refresh_list()
-                        self.start_probe()
-                        self.append_log(f"已把 {added} 个片段加回合并队列。")
-                if failures:
-                    messagebox.showerror("部分片段裁剪失败", "\n".join(failures[:8]), parent=win)
-
-            threading.Thread(target=worker, daemon=True).start()
+            clip_mode = mode_var.get()
+            clip_plan = []
+            for it in valid:
+                clip_plan.append({
+                    "path": it["path"], "start": it["start"], "end": it["end"],
+                    "out_path": it["out_path"], "stem": it["stem"], "seg": it["seg"],
+                    "mode": clip_mode, "status": "ok",
+                })
+            src_unique = list(dict.fromkeys(c["path"] for c in clip_plan))
+            infos = [info_map[p] for p in src_unique]
+            label = f"［裁剪］{Path(clip_plan[0]['path']).stem} ×{len(clip_plan)}"
+            task = MergeTask(
+                paths=src_unique, names=[Path(p).name for p in src_unique],
+                output=clip_plan[0]["out_path"], mode="lossless", crf=crf, preset=preset,
+                use_nvenc=use_nvenc, base_spec={}, reencoded=[], flags=[], infos=infos,
+                source_size=0, expected_duration=0.0, expected_frames=0,
+                ssd_enabled=False, ssd_dir="", label=label,
+                ffmpeg=ffmpeg, ffprobe=ffprobe,
+                kind="crop", clip_plan=clip_plan, add_back=add_back_var.get(),
+                trims=[], trim_mode=clip_mode,
+            )
+            task.status = "排队中"
+            self.tasks.append(task)
+            self._refresh_task_rows()
+            self._save_tasks()
+            self.append_log(f"裁剪已入队：{label}（{len(clip_plan)} 段）")
+            self._ensure_queue()
+            win.destroy()
 
         btn_row = ttk.Frame(body)
         btn_row.pack(side=tk.BOTTOM, fill=tk.X, pady=(10, 0))
@@ -4774,6 +4736,9 @@ class VideoMergerApp:
 
     def _launch_task(self, task: MergeTask, single: bool = True, background: bool = True) -> None:
         """Run one prepared task (single: own thread; queue: caller's worker thread)."""
+        if task.kind == "crop":
+            self._launch_crop_task(task, single, background)
+            return
         output = task.output
         infos = task.infos
         mode = task.mode
@@ -5109,6 +5074,117 @@ class VideoMergerApp:
         else:
             worker()
 
+    # ---------------- 片段裁剪任务（独立成片，进统一队列/历史） ----------------
+    def _launch_crop_task(self, task: MergeTask, single: bool, background: bool) -> None:
+        """执行一个裁剪任务：逐段导出 clip_plan，进度与取消/暂停复用合并链路。"""
+        cancel_event = task.cancel_event
+        pause_event = task.pause_event
+        task.started = True
+        task.via_single = bool(single)
+        ffmpeg = task.ffmpeg
+        info_by_path = {getattr(i, "path", None): i for i in task.infos}
+
+        def on_pause_state(paused: bool, _suspended: bool = True) -> None:
+            self.root.after(0, lambda p=paused, t=task: self._task_pause_state(t, p))
+
+        def on_progress(fraction: float, text: str) -> None:
+            self.root.after(0, lambda f=fraction, s=text, t=task, sg=single:
+                            self._task_progress(t, f, s, sg))
+
+        def on_log(text: str) -> None:
+            self.root.after(0, lambda x=text, t=task: self._task_log(t, x))
+
+        def worker() -> None:
+            clips = [c for c in task.clip_plan if c.get("status") == "ok"]
+            total = len(clips)
+            done = 0
+            failures: list[str] = []
+            for pos, clip in enumerate(clips, start=1):
+                if cancel_event.is_set():
+                    raise InterruptedError("已取消裁剪")
+                src = clip["path"]
+                info = info_by_path.get(src)
+                out = clip["out_path"]
+                try:
+                    if info is None:
+                        raise RuntimeError(f"读不出视频信息：{Path(src).name}")
+                    Path(out).parent.mkdir(parents=True, exist_ok=True)
+                    mode = clip.get("mode", "copy")
+                    if mode == "exact":
+                        base_spec = select_base_spec([info])
+                        cmd = build_single_reencode_cmd(
+                            src, out, ffmpeg, base_spec, crf=task.crf, preset=task.preset,
+                            use_nvenc=task.use_nvenc, src_fps=info.time_fps or info.fps,
+                            scale_mode="plain", trim_start=clip["start"],
+                            trim_duration=clip["end"] - clip["start"],
+                            has_audio=bool(info.audio_codec),
+                            closed_interval=True)
+                    else:
+                        to_end = clip["end"] >= (info.video_duration or info.duration or 0.0) - 0.05
+                        cmd = build_copy_trim_cmd(
+                            src, out, clip["start"], clip["end"], ffmpeg,
+                            to_end=to_end, has_audio=bool(info.audio_codec),
+                            fps=info.time_fps, closed_interval=True)
+                    rc, stderr = run_ffmpeg_step(
+                        cmd, cancel_event, pause_event, on_pause_state)
+                    if rc == 0 and Path(out).is_file():
+                        done += 1
+                        clip["status"] = "done"
+                        on_log(f"已导出：{Path(out).name}")
+                    else:
+                        clip["status"] = "failed"
+                        failures.append(f"{Path(out).name}: {(stderr or '')[-200:]}")
+                except Exception as exc:  # noqa: BLE001 - 回到主线程统一收尾
+                    clip["status"] = "failed"
+                    failures.append(f"{Path(out).name}: {exc}")
+                on_progress((done + len(failures)) / max(total, 1), f"{done}/{total} 段")
+            self.root.after(0, lambda: self._finish_crop_task(task, done, failures))
+
+        if background:
+            threading.Thread(target=worker, daemon=True).start()
+        else:
+            worker()
+
+    def _finish_crop_task(self, task: MergeTask, done: int, failures: list[str]) -> None:
+        """裁剪任务收尾：不做合并时长/帧数自检，也不删除源素材。"""
+        task.started = False
+        task.paused = False
+        task.pause_event.clear()
+        produced = [c["out_path"] for c in task.clip_plan if c.get("status") == "done"]
+        if task.cancel_event.is_set():
+            task.status = "已取消"
+            task.error = "已取消"
+            for out in produced:
+                self._delete_partial_output(out)
+        elif failures:
+            task.status = "失败"
+            task.error = "；".join(failures[:5])
+            task.progress = done / max(len(task.clip_plan), 1)
+        else:
+            task.status = "完成"
+            task.progress = 1.0
+            task.error = ""
+        # 历史定位产物：取第一个已导出片段（打开文件夹时定位到所在目录）
+        if produced:
+            task.output = produced[0]
+        task.verified = True
+        if task.add_back and task.status == "完成" and produced:
+            already = self._queue_path_set()
+            added = 0
+            for p in produced:
+                if self._norm_path(p) not in already:
+                    self.paths.append(p)
+                    added += 1
+            if added:
+                self._sort_paths_by_name()
+                self.refresh_list()
+                self.start_probe()
+                self.append_log(f"已把 {added} 个片段加回合并队列。")
+        self._update_task_row(task)
+        self._task_log(task, "裁剪完成" if task.status == "完成" else f"裁剪结束：{task.error}")
+        self._save_tasks()
+        self._maybe_finish_queue()
+
     # ---------------- 任务队列与进度 ----------------
     # 队列长期保存：tasks.json 记下每个任务的素材、目标路径、模式和状态，
     # 关掉工具再打开队列还在，没跑完的标成「已中断」等用户继续。
@@ -5146,6 +5222,9 @@ class VideoMergerApp:
             "effective_duration": task.effective_duration,
             "effective_frames": task.effective_frames,
             "is_replace": task.is_replace,
+            "kind": task.kind,
+            "clip_plan": list(task.clip_plan or []),
+            "add_back": task.add_back,
             "scale_mode": task.scale_mode,
             "unify_canvas": task.unify_canvas,
             "canvas_ratio": task.canvas_ratio,
@@ -5196,6 +5275,10 @@ class VideoMergerApp:
                 effective_duration=float(record.get("effective_duration") or 0.0),
                 effective_frames=int(record.get("effective_frames") or 0),
                 is_replace=bool(record.get("is_replace")),
+                kind=str(record.get("kind") or "merge"),
+                clip_plan=[dict(item) for item in (record.get("clip_plan") or [])
+                           if isinstance(item, dict)],
+                add_back=bool(record.get("add_back")),
                 scale_mode=str(record.get("scale_mode") or "plain"),
                 # 老队列文件没有这个键：按开启处理（那时统一画面的批次
                 # 本身已经写进了 base_spec，这里只是补一个开关）
