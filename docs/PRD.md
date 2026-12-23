@@ -151,6 +151,8 @@ FFmpeg 路径、模式（无损 / H.264 / 播放列表）、CRF、preset、输�
 - 封面/截图批量抽取；
 - macOS / Linux 适配。
 
+> 上述候选的复用点、内核约束、工作量估计与立项触发条件，见 [P2_EVALUATION.md](P2_EVALUATION.md)。
+
 ## 6. 产品 Roadmap（Outcome-driven）
 
 > 不绑定具体工期与人力；Now / Next / Later 表示顺序与进入条件，不代表排期。
