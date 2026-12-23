@@ -11,7 +11,10 @@ from pathlib import Path
 sys.stdout.reconfigure(encoding="utf-8", line_buffering=True)
 sys.path.insert(0, r"D:\tools\VideoMerger")
 
-from merge_core import plan_regularize_names, plan_segment_exports  # noqa: E402
+from merge_core import (  # noqa: E402
+    build_screenshot_cmd, plan_regularize_names,
+    plan_segment_exports, plan_screenshot_exports,
+)
 
 bad = 0
 
@@ -81,6 +84,40 @@ check("越界原因", bad_segs[2]["reason"], "区间超出片长")
 
 prefix_segs = plan_segment_exports(src, [(1.0, 2.0)], str(out_dir), prefix="合集")
 check("自定义前缀命名", Path(prefix_segs[0]["out_path"]).name, "合集_part01.mp4")
+
+print()
+print("=== P2-1 截图抽取规划 ===")
+shot_dir = WORK / "shots"
+shot_dir.mkdir()
+shots = [make("母片A.mp4"), make("母片B.mp4")]
+plan = plan_screenshot_exports(
+    shots, str(shot_dir), durations={shots[0]: 100.0, shots[1]: 100.0})
+check("两项均有效", [s["status"] for s in plan], ["ok", "ok"])
+check("按片长 10% 处取帧", [round(s["seek"], 2) for s in plan], [10.0, 10.0])
+check("输出命名", [Path(s["out_path"]).name for s in plan],
+      ["母片A_cover.jpg", "母片B_cover.jpg"])
+
+fixed = plan_screenshot_exports(shots, str(shot_dir), seek=5.0,
+                                durations={shots[0]: 100.0, shots[1]: 100.0})
+check("固定时刻生效", [s["seek"] for s in fixed], [5.0, 5.0])
+
+over = plan_screenshot_exports([shots[0]], str(shot_dir), seek=90.0,
+                                durations={shots[0]: 30.0})
+check("越界标 invalid", over[0]["status"], "invalid")
+check("越界原因", over[0]["reason"], "定位时刻超出片长")
+
+nodur = plan_screenshot_exports([shots[0]], str(shot_dir))
+check("无时长信息取 0 秒", nodur[0]["seek"], 0.0)
+
+illegal = [str(shot_dir / "a<b>c?.mp4")]
+illegal_plan = plan_screenshot_exports(illegal, str(shot_dir), suffix="封面")
+check("非法字符剥离", Path(illegal_plan[0]["out_path"]).name, "abc_封面.jpg")
+
+cmd = build_screenshot_cmd(shots[0], str(shot_dir / "x.jpg"), 10.0, "ffmpeg")
+check("命令含定位/单帧/质量", cmd[1:9], ["-y", "-loglevel", "error", "-nostdin",
+                                        "-ss", "10.00", "-i", shots[0]])
+check("命令出单帧 JPG",
+      "-frames:v" in cmd and "-q:v" in cmd and cmd[-1].endswith(".jpg"), True)
 
 print()
 print(f"失败 {bad} 项")

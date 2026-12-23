@@ -82,11 +82,11 @@
 |---|---|---|
 | 二进制定位 | `find_binary / has_nvenc` | 定位 ffmpeg/ffprobe；探测 NVENC 可用性 |
 | 命名与分组 | `split_name / parse_episode_number / build_series_name / group_key_for / group_paths_by_name / scan_folder_videos / select_mergeable_paths` | 集数解析、剧名提取、分组、文件夹扫描 |
-| 批量规划 | `plan_regularize_names / plan_segment_exports` | 规整命名 dry-run 计划、多段区间导出计划，纯规划不落盘 |
+| 批量规划 | `plan_regularize_names / plan_segment_exports / plan_screenshot_exports` | 规整命名 dry-run、多段区间导出、截图抽取计划，纯规划不落盘 |
 | 排序 | `natural_key / natural_cmp / natural_cmp_paths / sort_paths_naturally` | 自然序排序，列表与分组共用同一套规则 |
 | 探测与体检 | `probe / probe_chapters / check_file_health / file_is_still_writing / wait_for_file_ready / collect_source_gaps / file_signature / count_video_packets` | 信息读取、健康判定、就绪等待 |
 | 规格选择 | `can_stream_copy / audio_params_match / select_base_spec / select_h264_spec / needs_reencode / pick_canvas_size / parse_canvas_ratio / canvas_size_for_ratio` | 判定能否无损、选重编码规格与画布 |
-| 命令构造 | `build_single_reencode_cmd / build_copy_cmd / build_lossless_cmd / trim_range / build_copy_trim_cmd / trim_segments / prepare_selective / normalize_timescales / write_concat_list / write_playlist` | 生成 FFmpeg 命令与中间列表 |
+| 命令构造 | `build_single_reencode_cmd / build_copy_cmd / build_lossless_cmd / trim_range / build_copy_trim_cmd / build_screenshot_cmd / trim_segments / prepare_selective / normalize_timescales / write_concat_list / write_playlist` | 生成 FFmpeg 命令与中间列表 |
 | 执行与自检 | `run_merge / verify_output / expected_output_duration / estimate_output / transfer_file_with_progress` | 跑合并、进度回调、成片自检与预估 |
 | 章节与封装 | `build_chapter_list / write_mp4_chapters / probe_chapters` | 章节写入 MP4 |
 | 清理与回收 | `cleanup_stale_temp_files / delete_files_to_recycle_bin / send_to_recycle_bin / make_temp_path` | 临时文件清理、回收站删除 |

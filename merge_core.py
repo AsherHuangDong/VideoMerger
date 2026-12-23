@@ -769,6 +769,56 @@ def plan_segment_exports(
     return planned
 
 
+def plan_screenshot_exports(
+    sources: list[str],
+    out_dir: str,
+    seek: Optional[float] = None,
+    durations: Optional[dict[str, float]] = None,
+    suffix: str = "cover",
+) -> list[dict]:
+    """封面/截图批量抽取规划（P2-1）：为每个素材算定位时刻与输出路径，纯规划不落盘。
+
+    ``seek`` 为固定秒数；``None`` 时按片长约 10% 处取帧（时长未知则取 0 秒）。
+    ``durations`` 为 ``path -> 片长秒数``。返回逐项 dict：
+    ``path / src_name / seek / out_path / status / reason``，status ∈ ``ok / invalid``。
+    """
+    durations = durations or {}
+    out_dir_path = Path(out_dir)
+    planned: list[dict] = []
+    for index, src in enumerate(sources, start=1):
+        src_path = Path(src)
+        total = float(durations.get(src, 0.0) or 0.0)
+        if seek is None:
+            ts = max(0.5, total * 0.1) if total > 1 else 0.0
+        else:
+            ts = max(0.0, float(seek))
+        item: dict[str, object] = {
+            "index": index, "path": src, "src_name": src_path.name,
+            "seek": ts, "out_path": "", "status": "ok", "reason": "",
+        }
+        if total > 0 and ts > total + 0.05:
+            item["status"], item["reason"] = "invalid", "定位时刻超出片长"
+            planned.append(item)
+            continue
+        safe_stem = _ILLEGAL_NAME_CHARS.sub("", src_path.stem).strip(" _-.") or f"片段{index:02d}"
+        safe_suffix = _ILLEGAL_NAME_CHARS.sub("", suffix).strip(" _-.") or "cover"
+        item["out_path"] = str(out_dir_path / f"{safe_stem}_{safe_suffix}.jpg")
+        planned.append(item)
+    return planned
+
+
+def build_screenshot_cmd(
+    src: str, dst: str, seek: float, ffmpeg: str, quality: int = 2,
+) -> list[str]:
+    """抽取单帧截图命令：定位到目标时刻后出一张 JPG，不重编码画面。"""
+    return [
+        ffmpeg, "-y", "-loglevel", "error", "-nostdin",
+        "-ss", f"{max(0.0, seek):.2f}", "-i", src,
+        "-frames:v", "1", "-q:v", str(int(quality)),
+        "-f", "image2", dst,
+    ]
+
+
 def group_key_for(path: str) -> str:
     """Group key = file stem with the trailing sequence number removed.
 

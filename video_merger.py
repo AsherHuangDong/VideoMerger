@@ -39,6 +39,7 @@ from merge_core import (
     build_copy_trim_cmd,
     build_lossless_cmd,
     build_single_reencode_cmd,
+    build_screenshot_cmd,
     build_series_name,
     build_series_parts,
     can_stream_copy,
@@ -64,6 +65,7 @@ from merge_core import (
     parse_canvas_ratio,
     plan_regularize_names,
     plan_segment_exports,
+    plan_screenshot_exports,
     prepare_selective,
     probe,
     probe_chapters,
@@ -439,6 +441,7 @@ class VideoMergerApp:
         edit_menu.add_command(label="重命名选中项...", command=self.rename_selected)
         edit_menu.add_command(label="批量规整文件名...", command=self.open_regularize_names)
         edit_menu.add_command(label="多段区间导出...", command=self.open_segment_export)
+        edit_menu.add_command(label="封面/截图抽取...", command=self.open_screenshot_export)
         edit_menu.add_separator()
         edit_menu.add_command(label="↑ 上移", command=lambda: self.move_selected(-1))
         edit_menu.add_command(label="↓ 下移", command=lambda: self.move_selected(1))
@@ -492,6 +495,8 @@ class VideoMergerApp:
         self.sort_time_btn.pack(side=tk.LEFT, padx=6)
         self.regularize_btn = ttk.Button(bar1, text="规整命名", command=self.open_regularize_names, width=9)
         self.regularize_btn.pack(side=tk.LEFT, padx=6)
+        self.screenshot_btn = ttk.Button(bar1, text="截图抽取", command=self.open_screenshot_export, width=9)
+        self.screenshot_btn.pack(side=tk.LEFT, padx=6)
         self.thumbs_cb = ttk.Checkbutton(
             bar1, text="缩略图", variable=self.thumbs_enabled,
             command=self.toggle_thumbs,
@@ -622,6 +627,7 @@ class VideoMergerApp:
         self.context_menu.add_command(label="设置裁剪区间…", command=self.trim_selected_video)
         self.context_menu.add_command(label="清除裁剪", command=self.clear_selected_trim)
         self.context_menu.add_command(label="多段区间导出…", command=self.open_segment_export)
+        self.context_menu.add_command(label="封面/截图抽取…", command=self.open_screenshot_export)
         self.context_menu.add_separator()
         self.context_menu.add_command(label="复制文件名", command=self.copy_selected_names)
         self.context_menu.add_separator()
@@ -2118,6 +2124,199 @@ class VideoMergerApp:
 
         def _on_close() -> None:
             self.export_win = None
+            win.destroy()
+        win.protocol("WM_DELETE_WINDOW", _on_close)
+
+    def open_screenshot_export(self) -> None:
+        """P2-1：批量给选中素材抽取封面/截图为 JPG，不进合并队列、不动源文件。"""
+        existing = getattr(self, "screenshot_win", None)
+        if existing is not None:
+            try:
+                if existing.winfo_exists():
+                    existing.deiconify()
+                    existing.lift()
+                    return
+            except tk.TclError:
+                pass
+        if not self.paths:
+            messagebox.showinfo("没有素材", "请先添加需要抽取截图的视频。")
+            return
+
+        ffmpeg = find_binary("ffmpeg", self.ffmpeg_var.get().strip() or None)
+        ffprobe = find_binary(
+            "ffprobe", str(Path(ffmpeg).with_name("ffprobe.exe")) if ffmpeg else None)
+        if not ffmpeg or not ffprobe:
+            messagebox.showerror("找不到 FFmpeg", "请先在偏好设置里指定 ffmpeg.exe。")
+            return
+
+        selected = self._selected_paths()
+        ordered: list[str] = selected or list(self.paths)
+        seen: set[str] = set()
+        sources = [p for p in ordered if not (p in seen or seen.add(p))]
+
+        durations: dict[str, float] = {}
+        for p in sources:
+            info = self.infos.get(p)
+            if info is not None:
+                durations[p] = info.video_duration or info.duration or 0.0
+
+        win = tk.Toplevel(self.root)
+        self.screenshot_win = win
+        win.title("封面 / 截图抽取 · 视频无损合并")
+        win.transient(self.root)
+        win.geometry("700x500")
+        body = ttk.Frame(win, padding=(14, 12))
+        body.pack(fill=tk.BOTH, expand=True)
+        ttk.Label(body, text="封面 / 截图抽取", style="Title.TLabel").pack(anchor=tk.W)
+        ttk.Label(
+            body,
+            text="批量给素材抽取单帧 JPG；不影响合并队列与源文件。未选中素材时处理整个列表。",
+            style="Hint.TLabel",
+        ).pack(anchor=tk.W, pady=(2, 8))
+
+        out_dir_var = tk.StringVar(
+            value=str(Path(sources[0]).parent) if sources else "")
+        mode_var = tk.StringVar(value="auto")
+        fixed_var = tk.StringVar(value="")
+        suffix_var = tk.StringVar(value="cover")
+
+        dir_row = ttk.Frame(body)
+        dir_row.pack(fill=tk.X)
+        ttk.Label(dir_row, text="输出目录：").pack(side=tk.LEFT)
+        ttk.Entry(dir_row, textvariable=out_dir_var).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=6)
+
+        def pick_dir() -> None:
+            path = filedialog.askdirectory(title="截图保存到哪个文件夹")
+            if path:
+                out_dir_var.set(path)
+        ttk.Button(dir_row, text="浏览…", width=7, command=pick_dir).pack(side=tk.LEFT)
+
+        mode_box = ttk.Frame(body)
+        mode_box.pack(fill=tk.X, pady=(10, 0))
+        ttk.Radiobutton(
+            mode_box, text="按片长约 10% 处取帧", variable=mode_var, value="auto",
+        ).pack(side=tk.LEFT)
+        ttk.Radiobutton(
+            mode_box, text="固定时刻：", variable=mode_var, value="fixed",
+        ).pack(side=tk.LEFT, padx=(16, 0))
+        ttk.Entry(mode_box, textvariable=fixed_var, width=14).pack(side=tk.LEFT)
+        ttk.Label(mode_box, text="格式 时:分:秒:帧，留空取 0 秒",
+                  style="Hint.TLabel").pack(side=tk.LEFT, padx=8)
+
+        name_row = ttk.Frame(body)
+        name_row.pack(fill=tk.X, pady=(10, 0))
+        ttk.Label(name_row, text="文件名后缀：").pack(side=tk.LEFT)
+        ttk.Entry(name_row, textvariable=suffix_var, width=14).pack(side=tk.LEFT, padx=6)
+        ttk.Label(name_row, text="输出为「素材名_后缀.jpg」", style="Hint.TLabel").pack(side=tk.LEFT, padx=8)
+
+        ttk.Label(body, text=f"将处理 {len(sources)} 个素材：",
+                  style="Hint.TLabel").pack(anchor=tk.W, pady=(10, 0))
+        src_tree = ttk.Treeview(body, columns=("src",), show="headings", height=4)
+        src_tree.heading("src", text="素材")
+        src_tree.column("src", anchor=tk.W)
+        for p in sources:
+            src_tree.insert("", tk.END, values=(Path(p).name,))
+
+        result_tree = ttk.Treeview(
+            body, columns=("src", "output", "status"), show="headings", height=5)
+        for key, text, width, anchor in (
+            ("src", "素材", 260, tk.W), ("output", "输出图片", 240, tk.W),
+            ("status", "状态", 110, tk.CENTER),
+        ):
+            result_tree.heading(key, text=text)
+            result_tree.column(key, width=width, anchor=anchor)
+        result_tree.tag_configure("bad", foreground="#C0453C")
+        result_tree.tag_configure("ok", foreground="#2C7A62")
+
+        status_var = tk.StringVar(value="")
+        ttk.Label(body, textvariable=status_var, style="Hint.TLabel").pack(anchor=tk.W, pady=(8, 0))
+
+        def collect_plan() -> list[dict]:
+            out_dir = out_dir_var.get().strip() or str(Path(sources[0]).parent)
+            seek: float | None = None
+            if mode_var.get() == "fixed":
+                t = parse_timecode(fixed_var.get().strip(), 25.0)
+                if t is None:
+                    raise ValueError("固定时刻格式不对，请按 时:分:秒:帧 填写。")
+                seek = t
+            suffix = suffix_var.get().strip()
+            return plan_screenshot_exports(
+                sources, out_dir, seek=seek, durations=durations, suffix=suffix)
+
+        def start_export() -> None:
+            try:
+                plan = collect_plan()
+            except ValueError as exc:
+                messagebox.showerror("截图抽取", str(exc), parent=win)
+                return
+            valid = [p for p in plan if p["status"] == "ok"]
+            if not valid:
+                messagebox.showwarning("没有有效素材", "请先填好有效的抽取设置。", parent=win)
+                return
+            if any(Path(p["out_path"]).exists() for p in valid):
+                if not messagebox.askyesno(
+                    "覆盖文件", "部分截图已存在，是否覆盖？", parent=win):
+                    return
+
+            cancel_event = threading.Event()
+            for item in result_tree.get_children():
+                result_tree.delete(item)
+            for p in plan:
+                result_tree.insert(
+                    "", tk.END, iid=str(p["index"]),
+                    values=(Path(p["path"]).name, Path(p["out_path"]).name,
+                            p["reason"] or "待抽取"),
+                    tags=["bad"] if p["status"] == "invalid" else [])
+            status_var.set(f"开始抽取 {len(valid)} 张…")
+            win.update_idletasks()
+
+            def worker() -> None:
+                done = 0
+                failures: list[str] = []
+                for p in plan:
+                    if p["status"] != "ok":
+                        continue
+                    out = p["out_path"]
+                    try:
+                        Path(out).parent.mkdir(parents=True, exist_ok=True)
+                        cmd = build_screenshot_cmd(
+                            p["path"], out, p["seek"], ffmpeg)
+                        rc, stderr = run_ffmpeg_step(cmd, cancel_event)
+                        if rc == 0 and Path(out).is_file():
+                            done += 1
+                            win.after(0, lambda p=p: result_tree.item(
+                                str(p["index"]), tags=["ok"]))
+                        else:
+                            failures.append(f"{Path(out).name}: {(stderr or '')[-200:]}")
+                            win.after(0, lambda p=p: result_tree.item(
+                                str(p["index"]), tags=["bad"]))
+                    except Exception as exc:  # noqa: BLE001
+                        failures.append(f"{Path(out).name}: {exc}")
+                        win.after(0, lambda p=p: result_tree.item(
+                            str(p["index"]), tags=["bad"]))
+                win.after(0, lambda: finish(done, failures))
+
+            def finish(done: int, failures: list[str]) -> None:
+                status_var.set(f"完成 {done} 张" + (f"，失败 {len(failures)} 张" if failures else ""))
+                self.append_log(f"截图抽取：完成 {done} 张"
+                                + (f"，失败 {len(failures)} 张" if failures else ""))
+                if failures:
+                    messagebox.showerror("部分截图抽取失败", "\n".join(failures[:8]), parent=win)
+
+            threading.Thread(target=worker, daemon=True).start()
+
+        btn_row = ttk.Frame(body)
+        btn_row.pack(side=tk.BOTTOM, fill=tk.X, pady=(10, 0))
+        ttk.Button(btn_row, text="关闭", command=win.destroy, width=9).pack(side=tk.RIGHT)
+        ttk.Button(
+            btn_row, text="抽取截图", command=start_export,
+            style="Accent.TButton", width=12,
+        ).pack(side=tk.RIGHT, padx=(0, 8))
+        result_tree.pack(fill=tk.BOTH, expand=True, pady=(10, 0))
+        src_tree.pack(fill=tk.X, pady=(6, 0))
+
+        def _on_close() -> None:
+            self.screenshot_win = None
             win.destroy()
         win.protocol("WM_DELETE_WINDOW", _on_close)
 

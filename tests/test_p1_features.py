@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""P1-1 缩略图开关 / P1-2 规整命名 / P1-3 多段导出：界面冒烟。
+"""P1-1 缩略图开关 / P1-2 规整命名 / P1-3 多段导出 / P2-1 截图抽取：界面冒烟。
 
 纯规划逻辑在 test_regularize_export.py；这里只走真实对话框构造与取数，
 不触发真实 FFmpeg 导出。
@@ -104,6 +104,32 @@ app.toggle_thumbs()
 root.update_idletasks()
 check("关闭后队列清空", len(app._thumb_pending), 0)
 check("关闭后图片引用清空", len(app._thumbs), 0)
+
+# ---------------- P2-1 截图抽取对话框 ----------------
+print()
+print("=== P2-1 封面/截图抽取 ===")
+
+
+def all_trees(w):
+    out: list = []
+
+    def walk(node):
+        for c in node.winfo_children():
+            if c.winfo_class() == "Treeview":
+                out.append(c)
+            walk(c)
+    walk(w)
+    return out
+
+
+app.open_screenshot_export()
+root.update_idletasks()
+check("截图窗口已创建", app.screenshot_win is not None, True)
+trees = all_trees(app.screenshot_win)
+check("素材表 + 结果表两张", len(trees), 2)
+check("素材表 3 行", len(trees[0].get_children()), 3)
+app.screenshot_win.destroy()
+app.screenshot_win = None
 
 root.destroy()
 print()
