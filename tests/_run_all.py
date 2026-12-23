@@ -11,6 +11,7 @@ FILES = [
     "test_canvas_ratio.py", "test_fps_timescale.py",
     "test_range_merge.py", "test_single_file.py", "test_replace.py",
     "test_queue_features.py", "test_history_output_ui.py", "test_history_filter.py",
+    "test_history_reason.py",
     "test_list_editing.py",
     "test_left_queue_dedup.py", "test_task_order.py", "test_cut_accuracy.py", "test_vfr_duration.py",
     "test_folder_filter.py", "test_probe_gate.py", "test_probe_speed.py",

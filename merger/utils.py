@@ -193,3 +193,22 @@ def format_size(size_bytes: int) -> str:
 
 def total_source_size(paths: list[str]) -> int:
     return sum(Path(path).stat().st_size for path in paths if Path(path).is_file())
+
+
+def short_text(text: str, limit: int = 60) -> str:
+    """长文本截断到 limit 个字，超出末尾加省略号；空白返回空串。"""
+    text = (text or "").strip()
+    if len(text) <= limit:
+        return text
+    return text[: limit - 1].rstrip() + "…"
+
+
+def task_reason(task) -> str:
+    """任务可展示的失败/异常原因全文：error 优先，其次自检结论。
+
+    用鸭子类型取字段，避免工具模块反向依赖任务模型；两者都为空时返回空串。
+    """
+    reason = getattr(task, "error", "") or ""
+    if not reason:
+        reason = getattr(task, "verify_detail", "") or ""
+    return reason.strip()

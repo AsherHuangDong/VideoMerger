@@ -84,7 +84,7 @@ from merger.utils import (
     skipped_names_text, ratio_label, ratio_spec_from_label,
     extract_chinese_name, format_time, format_clock, parse_clock,
     frames_per_second, format_timecode, timecode_hint, parse_timecode,
-    format_size, total_source_size,
+    format_size, total_source_size, short_text, task_reason,
 )
 from merger.models import MergeTask
 from merger.config import load_config, save_config
@@ -4913,12 +4913,13 @@ class VideoMergerApp:
         tree_box = ttk.Frame(body)
         tree_box.pack(fill=tk.BOTH, expand=True)
         tree = ttk.Treeview(
-            tree_box, columns=("time", "name", "status", "output"),
+            tree_box, columns=("time", "name", "status", "reason", "output"),
             show="headings", selectmode="extended",
         )
         for key, text, width, anchor in (
-            ("time", "入队时间", 96, tk.W), ("name", "任务", 180, tk.W),
-            ("status", "状态", 110, tk.CENTER), ("output", "输出文件", 470, tk.W),
+            ("time", "入队时间", 90, tk.W), ("name", "任务", 160, tk.W),
+            ("status", "状态", 100, tk.CENTER), ("reason", "原因", 230, tk.W),
+            ("output", "输出文件", 300, tk.W),
         ):
             tree.heading(key, text=text)
             tree.column(key, width=width, anchor=anchor)
@@ -4958,6 +4959,19 @@ class VideoMergerApp:
                     self.reveal_in_explorer(task.output)
                     return
             messagebox.showinfo("找不到结果", "选中的任务没有可用的输出文件。")
+
+        def show_reason() -> None:
+            targets = selected_tasks()
+            if not targets:
+                messagebox.showinfo("查看原因", "请先选中一条任务。")
+                return
+            task = targets[0]
+            reason = task_reason(task)
+            if not reason:
+                messagebox.showinfo("查看原因", "该任务没有记录错误原因。")
+                return
+            messagebox.showinfo(
+                f"任务原因 · {task.label}", reason, parent=win)
 
         def requeue_selected() -> None:
             targets = [t for t in selected_tasks() if t.status != "完成·自检异常"]
@@ -5016,6 +5030,7 @@ class VideoMergerApp:
 
         ttk.Button(buttons, text="播放结果", command=play_selected, width=10).pack(side=tk.LEFT)
         ttk.Button(buttons, text="打开所在文件夹", command=open_folder, width=14).pack(side=tk.LEFT, padx=(6, 0))
+        ttk.Button(buttons, text="查看原因", command=show_reason, width=10).pack(side=tk.LEFT, padx=(6, 0))
         ttk.Button(buttons, text="重新执行", command=requeue_selected, width=10).pack(side=tk.LEFT, padx=(6, 0))
         ttk.Button(buttons, text="移除记录", command=remove_selected, width=10).pack(side=tk.LEFT, padx=(6, 0))
         ttk.Button(buttons, text="清理已完成", command=clear_finished, width=11).pack(side=tk.LEFT, padx=(6, 0))
@@ -5036,7 +5051,8 @@ class VideoMergerApp:
                 task = self.tasks[index]
                 tree.insert(
                     "", "end", iid=str(index),
-                    values=(self._task_time_text(task), task.label, task.status, task.output or ""),
+                    values=(self._task_time_text(task), task.label, task.status,
+                            short_text(task_reason(task)), task.output or ""),
                 )
             total = len(self._history_indices())
             count_var.set(f"显示 {len(filtered)} / 共 {total} 条")
