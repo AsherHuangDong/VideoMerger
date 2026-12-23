@@ -2291,14 +2291,16 @@ class VideoMergerApp:
                             cmd = build_copy_trim_cmd(
                                 it["path"], out, it["start"], it["end"], ffmpeg,
                                 to_end=it["end"] >= (info.video_duration or info.duration or 0.0) - 0.05,
-                                has_audio=bool(info.audio_codec))
+                                has_audio=bool(info.audio_codec),
+                                fps=info.time_fps, closed_interval=True)
                         else:
                             cmd = build_single_reencode_cmd(
                                 it["path"], out, ffmpeg, base_spec, crf=crf, preset=preset,
                                 use_nvenc=use_nvenc, src_fps=info.time_fps,
                                 scale_mode="plain", trim_start=it["start"],
                                 trim_duration=it["end"] - it["start"],
-                                has_audio=bool(info.audio_codec))
+                                has_audio=bool(info.audio_codec),
+                                closed_interval=True)
                         rc, stderr = run_ffmpeg_step(cmd, cancel_event)
                         if rc == 0 and Path(out).is_file():
                             done += 1
@@ -4895,6 +4897,9 @@ class VideoMergerApp:
 
                 # ---- 时间裁剪：按每个素材设定的区间先截出片段 ----
                 trims = list(task.trims or [])
+                # 普通合并的用户裁剪按闭区间处理（终点帧保留）；片段替换的内部
+                # 切片仍是半开区间，否则接缝处会多出一帧重复画面。
+                closed_trim = not getattr(task, "is_replace", False)
                 trim_mode = task.trim_mode or "copy"
                 has_trim = any(
                     trim_range(info, trims[i] if i < len(trims) else None)
@@ -4907,6 +4912,7 @@ class VideoMergerApp:
                         current_paths, current_infos, trims, ffmpeg, ffprobe,
                         on_log=on_log, cancel_event=cancel_event,
                         pause_event=pause_event, on_pause_state=on_pause_state,
+                        closed_interval=closed_trim,
                     )
                     if trim_dir:
                         temps.append(trim_dir)
@@ -4947,6 +4953,7 @@ class VideoMergerApp:
                             pause_event=pause_event, on_pause_state=on_pause_state,
                             scale_mode=task.scale_mode or "plain",
                             trims=exact_trims,
+                            closed_interval=closed_trim,
                         )
                         if sel_dir:
                             temps.append(sel_dir)
@@ -4997,6 +5004,7 @@ class VideoMergerApp:
                         cancel_event=cancel_event,
                         pause_event=pause_event, on_pause_state=on_pause_state,
                         trims=trims if has_trim else None,
+                        closed_interval=closed_trim,
                     )
                     if sel_dir:
                         temps.append(sel_dir)

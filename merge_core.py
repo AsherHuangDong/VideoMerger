@@ -1959,6 +1959,7 @@ def build_single_reencode_cmd(
     trim_start: float = 0.0,
     trim_duration: float = 0.0,
     has_audio: bool = True,
+    closed_interval: bool = False,
 ) -> list[str]:
     """Convert one odd segment to the majority spec; keep its own resolution.
 
@@ -2064,9 +2065,14 @@ def build_single_reencode_cmd(
     if trim_start > 0:
         cmd.extend(["-ss", f"{trim_start:.3f}"])
     cmd.extend(["-i", input_path, "-vf", video_filter])
-    if trim_duration > 0:
-        cmd.extend(["-t", f"{trim_duration:.3f}"])
-    if trim_duration > 0 and has_audio:
+    # 闭区间 [start,end]：终点那一帧也要保留，输出时长在半开区间基础上外扩一帧；
+    # 半开区间下落在终点时刻的那一帧会被 -t 丢掉。
+    eff_duration = trim_duration
+    if closed_interval and trim_duration > 0 and src_fps and src_fps > 0:
+        eff_duration = trim_duration + 1.0 / src_fps
+    if eff_duration > 0:
+        cmd.extend(["-t", f"{eff_duration:.3f}"])
+    if eff_duration > 0 and has_audio:
         # 裁剪段的音频必须和视频严格一样长。AAC 是按 1024 采样一包切的，
         # 用 -c:a copy 配 -t 时，音频最后一包常常比视频多出 ~23 毫秒，容器
         # 时长于是取音频那条更长的流 —— 拼接时下一段整体后移 23ms，接缝前
@@ -2075,7 +2081,7 @@ def build_single_reencode_cmd(
         # 这里刻意不接 asetpts=PTS-STARTPTS：素材中途换参数时 FFmpeg 会重建
         # 滤镜链，带状态的 asetpts 会跟着重启，音频时间戳同样会被压扁。
         # atrim 只是丢弃超长的尾巴，时间戳本来就是从 0 起算的。
-        cmd.extend(["-af", f"atrim=start=0:duration={trim_duration:.6f}"])
+        cmd.extend(["-af", f"atrim=start=0:duration={eff_duration:.6f}"])
     target_codec = base.get("codec", "h264")
     # HEVC MUST use libx265 with in-band parameter sets. hevc_nvenc output is
     # not safe to concat-copy with source HEVC segments (incompatible SPS/PPS
@@ -2118,7 +2124,7 @@ def build_single_reencode_cmd(
         "-fps_mode", "passthrough",
         "-video_track_timescale", str(timescale),
     ])
-    if trim_duration > 0 and has_audio:
+    if eff_duration > 0 and has_audio:
         cmd.extend(["-c:a", "aac", "-b:a", "192k"])
     else:
         # 不裁剪的段音频原样搬，避免多一代损失。
@@ -2161,8 +2167,10 @@ def build_copy_trim_cmd(
     src: str, dst: str, start: float, end: float, ffmpeg: str,
     to_end: bool = False,
     has_audio: bool = True,
+    fps: float = 0.0,
+    closed_interval: bool = False,
 ) -> list[str]:
-    """无损截取 [start, end)：只搬家不去动码流（-c copy）。
+    """截取 [start, end]：只搬家不去动码流（-c copy）。
 
     ``-ss`` 放在 ``-i`` 前面按文件索引快速定位，切点落在起点之前最近的
     关键帧上，因此切口可能有"不到一个关键帧间隔"的偏移；换来的是几乎零
@@ -2172,8 +2180,14 @@ def build_copy_trim_cmd(
     实际起点已经前移到关键帧 kf（kf ≤ start），再按"end-start"限长就会把
     结尾一起截短、把多出来的头部帧留在接缝处 —— 用户看到的就是"几帧重复、
     后面还少了一截"。
+
+    ``closed_interval=True`` 时终点帧保留：输出时长在半开区间基础上外扩一帧
+    （无损模式仍受关键帧对齐约束，只是尽量把终点那帧带出来）。
     """
-    duration = max(0.05, end - start)
+    eff_end = end
+    if closed_interval and fps and fps > 0 and not to_end:
+        eff_end = end + 1.0 / fps
+    duration = max(0.05, eff_end - start)
     cmd = [
         ffmpeg, "-y", "-loglevel", "error", "-nostdin",
         "-ss", f"{max(0.0, start):.3f}",
@@ -2207,6 +2221,7 @@ def trim_segments(
     cancel_event=None,
     pause_event=None,
     on_pause_state=None,
+    closed_interval: bool = False,
 ) -> tuple[list[str], list[MediaInfo], Optional[str], int, str]:
     """按每个素材的 (开始, 结束) 秒数逐个无损切割，返回新的路径/信息。
 
@@ -2243,6 +2258,7 @@ def trim_segments(
                 paths[index], str(out), start, end, ffmpeg,
                 to_end=end >= (infos[index].video_duration or infos[index].duration or 0.0) - 0.05,
                 has_audio=bool(infos[index].audio_codec),
+                fps=infos[index].time_fps, closed_interval=closed_interval,
             )
             returncode, stderr = run_ffmpeg_step(
                 cmd, cancel_event, pause_event, on_pause_state,
@@ -2295,6 +2311,7 @@ def prepare_selective(
     pause_event=None,
     on_pause_state=None,
     trims: Optional[list] = None,
+    closed_interval: bool = False,
 ) -> tuple[list[str], list[MediaInfo], Optional[str], list[int], str]:
     """Re-encode ONLY non-compliant segments to the majority spec.
 
@@ -2357,6 +2374,7 @@ def prepare_selective(
                 trim_start=rng[0] if rng else 0.0,
                 trim_duration=(rng[1] - rng[0]) if rng else 0.0,
                 has_audio=bool(infos[index].audio_codec),
+                closed_interval=closed_interval,
             )
             returncode, stderr = run_ffmpeg_step(
                 cmd, cancel_event, pause_event, on_pause_state,
@@ -2375,6 +2393,7 @@ def prepare_selective(
                     src_fps=infos[index].fps, scale_mode=scale_mode,
                     trim_start=rng[0] if rng else 0.0,
                     trim_duration=(rng[1] - rng[0]) if rng else 0.0,
+                    closed_interval=closed_interval,
                 )
                 returncode, stderr = run_ffmpeg_step(
                     cmd, cancel_event, pause_event, on_pause_state,

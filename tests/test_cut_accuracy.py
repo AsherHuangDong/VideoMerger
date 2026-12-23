@@ -155,6 +155,18 @@ check("精确模式（稀有 keyframe）：首帧 = 30", e_idx[0] if e_idx else 
 check("精确模式（稀有 keyframe）：帧数 = 30", len(e_idx), 30)
 check("精确模式（稀有 keyframe）：连续无缺口", e_idx, list(range(30, 60)))
 
+print("\n--- D2. 闭区间：终点帧也要保留（1.00-2.00 → 第 25-50 帧，共 26 帧） ---")
+c_paths, c_infos, _, _, _ = mc.prepare_selective(
+    [ORIG], [info], FFMPEG, FFPROBE, base, crf=16, preset="veryfast",
+    trims=[(1.0, 2.0)], closed_interval=True,
+)
+c_idx = frame_indices(c_paths[0])
+print(f"输出 {c_infos[0].video_duration:.3f}s，{len(c_idx)} 帧，帧号 {c_idx[:3]}…{c_idx[-3:]}")
+check("闭区间：首帧仍是 25（起点帧保留）", c_idx[0] if c_idx else None, 25)
+check("闭区间：帧数 = 26（终点帧 +1）", len(c_idx), 26)
+check("闭区间：最后一帧是 50（终点帧保留）", c_idx[-1] if c_idx else None, 50)
+check("闭区间：连续无缺口", c_idx, list(range(25, 51)))
+
 # ============ E. 走完整「片段替换」链路，逐帧核对接缝 ============
 print("\n--- E. 端到端片段替换（精确模式）：第 25-34 帧换成片段 ---")
 import tkinter as tk  # noqa: E402
