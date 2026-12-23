@@ -1,0 +1,17 @@
+# --- 本地运行数据（含个人路径与队列记录，不进版本库）---
+config.json
+tasks.json
+
+# --- Python 缓存 ---
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# --- 备份与临时产物 ---
+*.bak*
+*.backup
+_scratch/
+tests/_all_tests.log
+*.tmp

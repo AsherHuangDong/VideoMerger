@@ -1,0 +1,6 @@
+# 核心功能仅依赖 Python 标准库（tkinter），无需安装第三方包。
+#
+# 运行前提：系统已安装 FFmpeg（ffmpeg.exe / ffprobe.exe），并在界面中指定路径。
+#
+# 可选增强：文件/文件夹拖入窗口支持（缺库时其余功能照常可用）。
+tkinterdnd2>=0.3.0

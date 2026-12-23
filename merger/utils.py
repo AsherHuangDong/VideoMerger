@@ -1,0 +1,195 @@
+"""与界面、合并计算无关的纯函数：格式化、时间码解析、文件名提取、大小统计。"""
+
+import re
+import time
+from pathlib import Path
+
+from merger.constants import CANVAS_RATIO_CHOICES
+
+
+def skipped_names_text(paths: list[str], limit: int = 8) -> str:
+    """日志里简述被跳过的单文件，最多列 limit 个。"""
+    if not paths:
+        return ""
+    text = "、".join(Path(p).name for p in paths[:limit])
+    if len(paths) > limit:
+        text += f" 等 {len(paths)} 个"
+    return text
+
+
+def ratio_label(spec: str) -> str:
+    """配置值 → 下拉框显示的文字。"""
+    for label, value in CANVAS_RATIO_CHOICES:
+        if value == spec:
+            return label
+    if (spec or "").startswith("custom:"):
+        return "自定义（" + spec.split(":", 1)[1] + "）"
+    return CANVAS_RATIO_CHOICES[0][0]
+
+
+def ratio_spec_from_label(label: str) -> str:
+    """下拉框的文字 → 配置值；"自定义…" 返回 "custom" 由调用方再问。"""
+    for text, value in CANVAS_RATIO_CHOICES:
+        if text == label:
+            return value
+    return "auto"
+
+
+# 连续中文（含中日韩统一表意文字）用于自动命名输出文件。
+_CJK_RE = re.compile(r"[\u4e00-\u9fff]+")
+
+
+def extract_chinese_name(paths: list[str], folder_name: str = "") -> str:
+    """Derive an output stem from Chinese text in the sources.
+
+    Priority: the folder name (when files came via "add folder"), then the
+    first path in list order that actually contains Chinese characters.
+    Returns "" when nothing Chinese is found, so caller falls back to a
+    timestamped name.
+    """
+    if folder_name:
+        match = _CJK_RE.search(folder_name)
+        if match:
+            return match.group(0)
+    for path in paths:
+        match = _CJK_RE.search(Path(path).stem)
+        if match:
+            return match.group(0)
+    return ""
+
+
+def format_time(seconds: float) -> str:
+    if seconds <= 0:
+        return "-"
+    minutes, secs = divmod(int(seconds), 60)
+    hours, minutes = divmod(minutes, 60)
+    return f"{hours:02d}:{minutes:02d}:{secs:02d}" if hours else f"{minutes:02d}:{secs:02d}"
+
+
+def format_clock(seconds: float, precise: bool = False) -> str:
+    """00:00 / 1:02:03 形式的绝对时间点（裁剪区间显示用，0 也照样显示）。
+
+    ``precise=True`` 时保留一位小数（00:01.5）。剪接点很少正好落在整秒上，
+    只显示整秒会让人以为"就差一点"，实际差出去的那几帧正是重复帧和替换
+    不干净的原因，所以裁剪/替换的起止时间一律按 0.1 秒显示。
+    """
+    total = max(0.0, float(seconds))
+    if precise:
+        whole, tenth = divmod(int(round(total * 10)), 10)
+    else:
+        whole, tenth = int(round(total)), 0
+    minutes, secs = divmod(whole, 60)
+    hours, minutes = divmod(minutes, 60)
+    base = f"{hours}:{minutes:02d}:{secs:02d}" if hours else f"{minutes:02d}:{secs:02d}"
+    return f"{base}.{tenth}" if tenth else base
+
+
+def parse_clock(text: str) -> float | None:
+    """把用户输入的时间转成秒：支持 90 / 1:30 / 01:02:03.5 / 1：30（全角冒号）。
+
+    输入非法（含字母、负数、段数过多）时返回 None，由调用方提示。
+    """
+    raw = (text or "").strip()
+    if not raw:
+        return None
+    raw = raw.replace("：", ":").replace("秒", "").replace("s", "").replace("S", "").strip()
+    if not raw:
+        return None
+    parts = raw.split(":")
+    if len(parts) > 3:
+        return None
+    values: list[float] = []
+    for part in parts:
+        try:
+            values.append(float(part.strip() or 0.0))
+        except ValueError:
+            return None
+    if any(value < 0 for value in values):
+        return None
+    total = 0.0
+    for value in values:
+        total = total * 60 + value
+    return total
+
+
+def frames_per_second(fps: float) -> int:
+    """时间码用的每秒帧数（剪映那套 时:分:秒:帧 的最后一格）。"""
+    try:
+        value = int(round(float(fps or 0)))
+    except (TypeError, ValueError):
+        value = 0
+    return value if value > 0 else 25
+
+
+def format_timecode(seconds: float, fps: float = 25.0) -> str:
+    """剪映风格的绝对时间码：时:分:秒:帧，例如 00:01:53:03。
+
+    帧号按这段素材自己的帧率换算（25fps 的片子里第 3 帧就是 :03），
+    这样写进对话框、列表、日志的时间点，和剪辑软件里看到的是同一个数。
+    """
+    per_sec = frames_per_second(fps)
+    # 取"这一刻所在的那一帧"（向下取整）：1.5 秒在 25fps 里是第 37 帧（:12），
+    # 这样格式化和解析能来回对上，也和剪映里看到的帧号一致。
+    total_frames = int(max(0.0, float(seconds)) * per_sec + 1e-6)
+    frames = total_frames % per_sec
+    total_sec = total_frames // per_sec
+    hours, rem = divmod(total_sec, 3600)
+    minutes, secs = divmod(rem, 60)
+    return f"{hours:02d}:{minutes:02d}:{secs:02d}:{frames:02d}"
+
+
+def timecode_hint(fps: float = 25.0) -> str:
+    """时间码输入提示，带上这个视频的帧号上限。"""
+    per_sec = frames_per_second(fps)
+    return (
+        f"格式：时:分:秒:帧，例如 00:01:53:03"
+        f"（{per_sec} 帧/秒，最后一格 00-{per_sec - 1:02d}；也支持 1:30、90）"
+    )
+
+
+def parse_timecode(text: str, fps: float = 25.0) -> float | None:
+    """把 时:分:秒:帧 解析成秒；也接受 分:秒 / 秒 / 带小数的秒。
+
+    四段式最后一格是帧号，必须小于该视频的帧率，否则返回 None（提示用户改）。
+    """
+    raw = (text or "").strip()
+    if not raw:
+        return None
+    raw = raw.replace("：", ":").replace("秒", "").replace("s", "").replace("S", "").strip()
+    if not raw:
+        return None
+    parts = raw.split(":")
+    if len(parts) > 4:
+        return None
+    values: list[float] = []
+    for part in parts:
+        try:
+            values.append(float(part.strip() or 0.0))
+        except ValueError:
+            return None
+    if any(value < 0 for value in values):
+        return None
+    if len(values) == 4:
+        frame = values.pop()
+        per_sec = frames_per_second(fps)
+        if frame >= per_sec:
+            return None
+        basis = values[0] * 3600 + values[1] * 60 + values[2]
+        return basis + frame / per_sec
+    total = 0.0
+    for value in values:
+        total = total * 60 + value
+    return total
+
+
+def format_size(size_bytes: int) -> str:
+    value = float(size_bytes)
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if value < 1024 or unit == "TB":
+            return f"{value:.0f} {unit}" if unit == "B" else f"{value:.2f} {unit}"
+        value /= 1024
+    return f"{value:.2f} TB"
+
+
+def total_source_size(paths: list[str]) -> int:
+    return sum(Path(path).stat().st_size for path in paths if Path(path).is_file())
