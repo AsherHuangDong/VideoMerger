@@ -36,6 +36,7 @@ from merge_core import (
     build_copy_cmd,
     build_lossless_cmd,
     build_series_name,
+    build_series_parts,
     can_stream_copy,
     canvas_size_for_ratio,
     check_file_health,
@@ -61,6 +62,7 @@ from merge_core import (
     probe,
     probe_chapters,
     read_log_tail,
+    render_name_template,
     run_merge,
     scan_folder_videos,
     select_base_spec,
@@ -88,6 +90,16 @@ from merger.utils import (
 )
 from merger.models import MergeTask
 from merger.config import load_config, save_config
+
+# 输出命名模板预设：(界面标签, 模板串)；模板串为空 = 沿用既有自动命名。
+# 占位符：{name} 剧名、{range} 集数范围、{index} 批次序号、{date} 日期、{suffix} 后缀。
+NAME_TEMPLATE_CHOICES: list[tuple[str, str]] = [
+    ("自动（默认）", ""),
+    ("剧名", "{name}"),
+    ("剧名_日期", "{name}_{date}"),
+    ("剧名_后缀", "{name}_{suffix}"),
+    ("日期前缀", "合并_{date}"),
+]
 
 if os.name == "nt":
     try:
@@ -216,6 +228,9 @@ class VideoMergerApp:
             self.canvas_ratio = "auto"
         self.canvas_ratio_var = tk.StringVar(value=ratio_label(self.canvas_ratio))
         self.canvas_ratio_combo: Optional[ttk.Combobox] = None
+        # 输出命名模板（空 = 沿用既有自动命名）与自定义后缀
+        self.name_template_var = tk.StringVar(value=str(self.config.get("name_template") or ""))
+        self.name_suffix_var = tk.StringVar(value=str(self.config.get("name_suffix") or ""))
         self.canvas_size_var = tk.StringVar(value="")
         self.output_label_var = tk.StringVar(value="输出文件（MP4）")
         self.merge_btn_var = tk.StringVar(value="开始合并")
@@ -779,6 +794,29 @@ class VideoMergerApp:
             style="Hint.TLabel", wraplength=380, justify=tk.LEFT,
         ).grid(row=15, column=0, columnspan=3, sticky="w", pady=(2, 0))
 
+        # 输出命名模板：选择预设后落到 config，默认输出名按模板渲染
+        ttk.Label(p1, text="命名模板：").grid(row=16, column=0, sticky="w", pady=(10, 0))
+        self.name_template_combo = ttk.Combobox(
+            p1, state="readonly", width=18,
+            values=[label for label, _ in NAME_TEMPLATE_CHOICES],
+        )
+        self.name_template_combo.grid(row=16, column=1, sticky="w", padx=6, pady=(10, 0))
+        self.name_template_combo.set(self._name_template_label())
+        self.name_template_combo.bind(
+            "<<ComboboxSelected>>", self.on_name_template_selected
+        )
+        ttk.Label(p1, text="名称后缀：").grid(row=17, column=0, sticky="w", pady=(6, 0))
+        self.name_suffix_entry = ttk.Entry(
+            p1, textvariable=self.name_suffix_var, width=18
+        )
+        self.name_suffix_entry.grid(row=17, column=1, sticky="w", padx=6, pady=(6, 0))
+        ttk.Label(
+            p1,
+            text="后缀只在模板里选了「剧名_后缀」时使用；模板留空则沿用原来的自动命名。"
+                 "占位符：{name} 剧名、{range} 集数范围、{index} 批次序号、{date} 日期。",
+            style="Hint.TLabel", wraplength=380, justify=tk.LEFT,
+        ).grid(row=18, column=0, columnspan=3, sticky="w", pady=(2, 0))
+
         p2 = ttk.Frame(nb, padding=10)
         nb.add(p2, text="编码")
         self.h264_box = ttk.LabelFrame(p2, text="H264 重编码参数", padding=8)
@@ -862,6 +900,22 @@ class VideoMergerApp:
         except tk.TclError:
             pass
 
+    def _name_template_label(self) -> str:
+        """当前模板串对应的界面标签（找不到预设时回退自动项）。"""
+        token = self.name_template_var.get()
+        for label, candidate in NAME_TEMPLATE_CHOICES:
+            if candidate == token:
+                return label
+        return NAME_TEMPLATE_CHOICES[0][0]
+
+    def on_name_template_selected(self, _event=None) -> None:
+        """模板下拉选中：把界面标签映射回模板串落进变量。"""
+        label = self.name_template_combo.get()
+        for candidate_label, token in NAME_TEMPLATE_CHOICES:
+            if candidate_label == label:
+                self.name_template_var.set(token)
+                return
+
     def on_canvas_ratio_changed(self, _event=None) -> None:
         """画面比例下拉框变了：选了「自定义…」就问一句尺寸，其余直接生效。"""
         label = self.canvas_ratio_var.get()
@@ -901,6 +955,8 @@ class VideoMergerApp:
         self.config["trim_mode"] = self.trim_mode_var.get()
         self.config["unify_canvas"] = self.unify_canvas_var.get()
         self.config["canvas_ratio"] = self.canvas_ratio
+        self.config["name_template"] = self.name_template_var.get()
+        self.config["name_suffix"] = self.name_suffix_var.get().strip()
         try:
             self.config["concurrency"] = self._concurrency()
         except Exception:  # noqa: BLE001
@@ -2094,9 +2150,23 @@ class VideoMergerApp:
         suffix = ".m3u" if is_playlist else ".mp4"
         # 识别文件名里的集号：一部剧 20 集 → 剧名1-20
         series = build_series_name(self.paths, self.folder_source)
+        parts_name, parts_range = build_series_parts(self.paths, self.folder_source)
+        chinese = extract_chinese_name(self.paths, self.folder_source)
+        # 配置了命名模板且能渲染出非空文件名时优先用模板；渲染为空再回退既有规则
+        template = self.name_template_var.get()
+        if template:
+            ctx = {
+                "name": parts_name or chinese or "",
+                "range": parts_range,
+                "index": str(len(self.tasks) + 1),
+                "date": time.strftime("%Y%m%d"),
+                "suffix": self.name_suffix_var.get().strip(),
+            }
+            stem = render_name_template(template, ctx)
+            if stem:
+                return str(Path(folder) / f"{stem}{suffix}")
         if series:
             return str(Path(folder) / f"{series}{suffix}")
-        chinese = extract_chinese_name(self.paths, self.folder_source)
         if chinese:
             return str(Path(folder) / f"{chinese}{suffix}")
         prefix = "播放列表" if is_playlist else "合并"
@@ -4007,6 +4077,9 @@ class VideoMergerApp:
                 task.started = False
                 task.paused = False
                 task.pause_event.clear()
+                # 中断时成品大概率只写了一半：把半成品清掉，避免被当成有效产物，
+                # 也避免下次同名任务被重名检测改名成 xxx_2.mp4。
+                self._delete_partial_output(task.output)
                 interrupted += 1
         self._refresh_task_rows()
         if interrupted:
@@ -4352,6 +4425,8 @@ class VideoMergerApp:
                 task.status = "执行中"
                 task.started = True
                 self.root.after(0, self._refresh_task_rows)
+                # 落盘记录在跑状态：万一进程被强杀，重启后能识别为「已中断」并清半成品
+                self._save_tasks()
                 try:
                     executor.submit(self._run_queued_task, task)
                 except RuntimeError:
@@ -5528,6 +5603,8 @@ class VideoMergerApp:
         self.config["trim_mode"] = self.trim_mode_var.get()
         self.config["unify_canvas"] = self.unify_canvas_var.get()
         self.config["canvas_ratio"] = self.canvas_ratio
+        self.config["name_template"] = self.name_template_var.get()
+        self.config["name_suffix"] = self.name_suffix_var.get().strip()
         # 关窗前把队列落到磁盘：下次打开任务还在
         self._save_tasks()
         try:

@@ -125,6 +125,7 @@
 - **界面**：`video_merger.py` 输出命名处加模板选择/填写与候选预览；未填模板时走现有自动命名（向后兼容）。
 - **落盘**：模板结果继续走现有重名检测与去重（`_output_taken / _unique_output_path`）。
 - **测试**：复用 `test_naming_gui.py / test_naming_e2e.py / test_series_name.py` 口径，补模板渲染与回退用例。
+- **已落地**：`build_series_parts`（剧名/范围分段，与 `build_series_name` 共用集号解析）+ `render_name_template`（占位符 `{name}/{range}/{index}/{date}/{suffix}`，空值清连接符、剔非法字符）；配置键 `name_template`（预设模板串，空=默认）、`name_suffix`（自定义后缀）；预设表 `NAME_TEMPLATE_CHOICES`，设置「常规」页下拉+后缀输入；渲染为空串时回退既有自动命名。测试 `test_name_template.py`。
 
 ### P0-2 失败原因回看与重试
 
@@ -137,6 +138,7 @@
 - **队列/持久化**：盘点取消、中断、退出、重复点击分支；补齐状态落盘与临时文件清理；确认重启后未完成任务可恢复。
 - **清理**：复用 `cleanup_stale_temp_files` 与半成品输出删除逻辑；不改动成功路径。
 - **验收**：异常路径无残留临时目录/半截成片；重复操作不产生重复任务或产物。
+- **已落地**：调度器把任务派成「执行中」后立即 `_save_tasks()`，崩溃后重启可被识别为中断；`_load_tasks` 把在跑/暂停/取消中任务标「已中断」并 `_delete_partial_output` 清半成品，已完成成品与排队中任务不受影响；预处理失败（含整体停止的 abandoned 分支）统一先清临时文件再删半成品。测试 `test_stability_reload.py`（中断回收入库、成品保留、临时目录/文件/半成品清理）。
 
 ## 10. 内核不可回退约束（改动前必读）
 

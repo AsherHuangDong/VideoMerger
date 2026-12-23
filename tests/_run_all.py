@@ -15,8 +15,8 @@ FILES = [
     "test_list_editing.py",
     "test_left_queue_dedup.py", "test_task_order.py", "test_cut_accuracy.py", "test_vfr_duration.py",
     "test_folder_filter.py", "test_probe_gate.py", "test_probe_speed.py",
-    "test_pause_process.py", "test_cancel_cleanup.py", "test_naming_gui.py",
-    "test_naming_e2e.py", "test_series_name.py",
+    "test_pause_process.py", "test_cancel_cleanup.py", "test_stability_reload.py", "test_naming_gui.py",
+    "test_naming_e2e.py", "test_series_name.py", "test_name_template.py",
 ]
 log = DIR / "tests" / "_all_tests.log"
 lines = []

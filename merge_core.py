@@ -521,37 +521,31 @@ def parse_episode_number(stem: str) -> EpisodeInfo:
     return EpisodeInfo(base=_clean_base(text))
 
 
-def build_series_name(paths: list[str], fallback_base: str = "") -> str:
-    """Build the file stem for a merged batch, e.g. ``剧名1-20``.
+def build_series_parts(paths: list[str], fallback_base: str = "") -> tuple[str, str]:
+    """把一批素材拆成「剧名」和「集数范围」两段。
 
-    The name comes from the sources themselves: the shared show name with the
-    episode number replaced by a range.  Marker words such as ``第`` / ``EP``
-    / ``集`` are stripped, so the result is always plain ``剧名xx-xx`` no matter
-    how the episodes were spelled.  Episode numbers are read from the file
-    names; files without a number are counted in name order onto the lowest
-    free number, which makes ``小姨你好香.mp4`` + ``小姨你好香10.mp4`` come out
-    as ``小姨你好香1-10``.  Files that already contain a range count as every
-    episode inside it: ``剧名1-6.mp4`` + ``剧名7.mp4`` -> ``剧名1-7``.
-
-    Returns "" when the sources are not one series (their names differ), so the
-    caller can fall back to its own naming rule.
+    返回 ``(剧名, 范围串)``；无法归为一部剧时剧名返回 ""，范围串为空。
+    规则与 :func:`build_series_name` 完全一致，列表与分组共用同一套集号解析。
     """
     if not paths:
-        return ""
+        return "", ""
     parsed = [parse_episode_number(Path(path).stem) for path in paths]
 
     if len(parsed) == 1:
-        # 单个文件没有「区间」可言，原样保留文件名
-        return Path(paths[0]).stem
+        info = parsed[0]
+        if info.number is None:
+            return Path(paths[0]).stem, ""
+        rng = str(info.number) if info.number_end is None else f"{info.number}-{info.number_end}"
+        return Path(paths[0]).stem, rng
 
     bases = {info.series_base for info in parsed}
     if len(bases) != 1:
-        return ""  # 不是同一部作品，交给调用方处理
+        return "", ""  # 不是同一部作品
     base = bases.pop()
     if not base:
         base = _clean_base(fallback_base)
         if not base:
-            return ""
+            return "", ""
 
     used: set[int] = set()
     numbers: list[int] = [0] * len(parsed)
@@ -579,9 +573,50 @@ def build_series_name(paths: list[str], fallback_base: str = "") -> str:
 
     low = min(numbers)
     high = max([n for n in ends if n is not None] or numbers)
+    return base, f"{low}-{high}"
+
+
+def build_series_name(paths: list[str], fallback_base: str = "") -> str:
+    """Build the file stem for a merged batch, e.g. ``剧名1-20``.
+
+    The name comes from the sources themselves: the shared show name with the
+    episode number replaced by a range.  Marker words such as ``第`` / ``EP``
+    / ``集`` are stripped, so the result is always plain ``剧名xx-xx`` no matter
+    how the episodes were spelled.  Episode numbers are read from the file
+    names; files without a number are counted in name order onto the lowest
+    free number, which makes ``小姨你好香.mp4`` + ``小姨你好香10.mp4`` come out
+    as ``小姨你好香1-10``.  Files that already contain a range count as every
+    episode inside it: ``剧名1-6.mp4`` + ``剧名7.mp4`` -> ``剧名1-7``.
+
+    Returns "" when the sources are not one series (their names differ), so the
+    caller can fall back to its own naming rule.
+    """
+    base, rng = build_series_parts(paths, fallback_base)
+    if not base:
+        return ""
+    if len(paths) == 1:
+        return base
     if base[-1:].isdigit():
-        return f"{base} {low}-{high}"
-    return f"{base}{low}-{high}"
+        return f"{base} {rng}"
+    return f"{base}{rng}"
+
+
+_ILLEGAL_NAME_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+
+
+def render_name_template(template: str, ctx: dict[str, object]) -> str:
+    """按模板渲染成片文件名（不含扩展名）。
+
+    支持占位符：``{name}`` 剧名、``{range}`` 集数范围、``{index}`` 批次序号、
+    ``{date}`` 日期、``{suffix}`` 自定义后缀。占位符缺值时相应片段留空，
+    残留的连接符与非法文件名字符一并清掉；渲染结果为空串时由调用方回退。
+    """
+    text = template or ""
+    for key, val in (ctx or {}).items():
+        text = text.replace("{" + key + "}", str(val or ""))
+    text = re.sub(r"\{\w+\}", "", text)  # 未识别的占位符整段移除
+    text = _ILLEGAL_NAME_CHARS.sub("", text)
+    return text.strip(" _-.")
 
 
 def group_key_for(path: str) -> str:
