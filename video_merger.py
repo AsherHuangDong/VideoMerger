@@ -160,6 +160,9 @@ class VideoMergerApp:
         self.config = load_config()
         self.paths: list[str] = []
         self.infos: dict[str, MediaInfo | None] = {}
+        # 裁剪页独立素材列表（与合并页互不影响）
+        self.crop_paths: list[str] = []
+        self.crop_infos: dict[str, MediaInfo | None] = {}
         self.probe_errors: dict[str, str] = {}  # 探测失败原因，避免永久显示「探测中」
         self.health: dict[str, HealthReport] = {}  # 素材体检结果（未写完 / 已截断 / 正常）
         # 每个文件上次探测时的 (大小, 修改时间)：内容没变就不用重新探测
@@ -481,8 +484,21 @@ class VideoMergerApp:
         menubar.add_cascade(label="帮助(H)", menu=help_menu)
         help_menu.add_command(label="使用说明", command=self.show_help)
 
+        # ---------- 顶部导航：合并 / 裁剪 两个主页面 ----------
+        nav = ttk.Frame(self.root)
+        nav.pack(side=tk.TOP, fill=tk.X, padx=(12, 8), pady=(8, 6))
+        self.nav_btns: dict[str, ttk.Button] = {}
+        for key, text in (("merge", "合并"), ("crop", "片段裁剪")):
+            b = ttk.Button(nav, text=text, command=lambda k=key: self._show_page(k))
+            b.pack(side=tk.LEFT, padx=(0, 6))
+            self.nav_btns[key] = b
+        self.current_page = "merge"
+
         main = ttk.Frame(self.root, padding=(12, 8))
         main.pack(fill=tk.BOTH, expand=True)
+        self.merge_page = main
+        self.crop_page = ttk.Frame(self.root)
+        self.crop_built = False
         main.columnconfigure(0, weight=1)
         for row in (0, 1, 2, 4, 5):
             main.rowconfigure(row, weight=0)
@@ -1992,10 +2008,28 @@ class VideoMergerApp:
 
     # ---------- P3-1：多源多段片段裁剪（模板命名 + 逐段微调，可回队列） ----------
     def open_segment_export(self) -> None:
-        """一个或多个视频各裁多段；模板批量命名 + 清单逐段微调，可独立导出或加回队列。"""
-        if getattr(self, "busy", False):
-            messagebox.showinfo("正在处理", "有独占任务在跑，暂时不能裁剪片段。")
+        """菜单/右键兼容入口：切到裁剪页。"""
+        self._show_page("crop")
+
+    def _show_page(self, key: str) -> None:
+        if key not in ("merge", "crop"):
             return
+        self.current_page = key
+        if key == "crop":
+            if not self.crop_built:
+                self._build_crop_page()
+                self.crop_built = True
+            self.merge_page.pack_forget()
+            self.crop_page.pack(fill=tk.BOTH, expand=True)
+        else:
+            self.crop_page.pack_forget()
+            self.merge_page.pack(fill=tk.BOTH, expand=True)
+        for k, btn in self.nav_btns.items():
+            btn.state(["pressed"] if k == key else [])
+
+    def _build_crop_page(self) -> None:
+        """裁剪页：独立素材列表 + 区间编辑器 + 命名清单，产物进统一队列。"""
+        host = self.crop_page
         ffmpeg = find_binary("ffmpeg", self.ffmpeg_var.get().strip() or None)
         ffprobe = find_binary(
             "ffprobe", str(Path(ffmpeg).with_name("ffprobe.exe")) if ffmpeg else None)
@@ -2003,17 +2037,8 @@ class VideoMergerApp:
             messagebox.showerror("找不到 FFmpeg", "请先在偏好设置里指定 ffmpeg.exe。")
             return
 
-        src_paths = self._selected_paths() or list(self.paths)
-        if not src_paths:
-            messagebox.showinfo("没有素材", "请先在列表里添加要裁剪的视频。")
-            return
-
-        win = tk.Toplevel(self.root)
-        self.export_win = win
-        win.title("片段裁剪 · 视频无损合并")
-        win.transient(self.root)
-        win.geometry("880x660")
-        body = ttk.Frame(win, padding=(14, 12))
+        src_paths = self.crop_paths  # 别名：编辑器闭包沿用既有命名
+        body = ttk.Frame(host, padding=(14, 12))
         body.pack(fill=tk.BOTH, expand=True)
         ttk.Label(body, text="片段裁剪", style="Title.TLabel").pack(anchor=tk.W)
         ttk.Label(
@@ -2028,7 +2053,7 @@ class VideoMergerApp:
         add_back_var = tk.BooleanVar(value=False)
         plan_items: list[dict] = []
         overrides: dict[str, str] = {}
-        info_map: dict[str, MediaInfo] = {}
+        info_map: dict[str, MediaInfo] = self.crop_infos
 
         def safe_stem(name: str) -> str:
             return re.sub(r'[<>:"/\\|?*\x00-\x1f]', "", name).strip(" _-.") or "片段"
@@ -2045,17 +2070,40 @@ class VideoMergerApp:
                 out_dir_var.set(path)
         ttk.Button(dir_row, text="浏览…", width=7, command=pick_dir).pack(side=tk.LEFT)
 
+        # 素材工具条（裁剪页独立列表，与合并页互不影响）
+        tool_row = ttk.Frame(body)
+        tool_row.pack(fill=tk.X, pady=(0, 6))
+        add_files_btn = ttk.Button(tool_row, text="添加视频")
+        add_files_btn.pack(side=tk.LEFT)
+        add_folder_btn = ttk.Button(tool_row, text="添加文件夹")
+        add_folder_btn.pack(side=tk.LEFT, padx=6)
+        clear_src_btn = ttk.Button(tool_row, text="清空")
+        clear_src_btn.pack(side=tk.LEFT, padx=6)
+
         # 中部：左源列表，右区间编辑
         mid = ttk.Frame(body)
         mid.pack(fill=tk.BOTH, expand=True, pady=(10, 0))
         left = ttk.LabelFrame(mid, text="源视频（选中后在右侧编辑区间）", padding=(8, 6))
         left.pack(side=tk.LEFT, fill=tk.Y, padx=(0, 10))
-        src_tree = ttk.Treeview(left, columns=("name",), show="headings", height=10, selectmode="browse")
-        src_tree.heading("name", text="文件名")
-        src_tree.column("name", width=220)
+        src_tree = ttk.Treeview(
+            left, columns=("name", "duration", "size"),
+            show="headings", height=10, selectmode="browse")
+        for key, text, width, anchor in (
+            ("name", "文件名", 200, tk.W), ("duration", "时长", 70, tk.CENTER),
+            ("size", "大小", 76, tk.CENTER),
+        ):
+            src_tree.heading(key, text=text)
+            src_tree.column(key, width=width, anchor=anchor)
         src_tree.pack(fill=tk.Y)
-        for i, p in enumerate(src_paths):
-            src_tree.insert("", tk.END, iid=str(i), values=(Path(p).name,))
+
+        def refresh_src_tree() -> None:
+            for iid in src_tree.get_children():
+                src_tree.delete(iid)
+            for i, p in enumerate(src_paths):
+                info = info_map.get(p)
+                dur = format_time(info.real_duration) if info else "-"
+                size = format_size(Path(p).stat().st_size) if Path(p).is_file() else "-"
+                src_tree.insert("", tk.END, iid=str(i), values=(Path(p).name, dur, size))
 
         right = ttk.LabelFrame(mid, text="裁剪区间", padding=(8, 6))
         right.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
@@ -2070,6 +2118,51 @@ class VideoMergerApp:
         def clear_editor() -> None:
             for child in editor.winfo_children():
                 child.destroy()
+
+        def _new_interval_row() -> tuple[tk.StringVar, tk.StringVar]:
+            return (tk.StringVar(value="00:00:00:00"), tk.StringVar(value=""))
+
+        def add_files() -> None:
+            chosen = filedialog.askopenfilenames(
+                title="选择视频（可多选）",
+                filetypes=[("视频文件", FILE_PATTERNS), ("所有文件", "*.*")])
+            if not chosen:
+                return
+            for path in chosen:
+                if Path(path).suffix.lower() not in VIDEO_EXTS:
+                    continue
+                if path not in src_paths:
+                    src_paths.append(path)
+                    rows_by_src.setdefault(path, [_new_interval_row()])
+            for path in src_paths:
+                if path not in info_map:
+                    info_map[path] = self._replace_info(path, ffprobe)
+            refresh_src_tree()
+
+        def add_folder() -> None:
+            folder = filedialog.askdirectory(title="选择文件夹（扫描一级目录）")
+            if not folder:
+                return
+            for path in scan_folder_videos(folder):
+                if Path(path).suffix.lower() in VIDEO_EXTS and path not in src_paths:
+                    src_paths.append(path)
+                    rows_by_src.setdefault(path, [_new_interval_row()])
+            for path in src_paths:
+                if path not in info_map:
+                    info_map[path] = self._replace_info(path, ffprobe)
+            refresh_src_tree()
+
+        def clear_sources() -> None:
+            src_paths.clear()
+            info_map.clear()
+            rows_by_src.clear()
+            current_src[0] = None
+            clear_editor()
+            refresh_src_tree()
+
+        add_files_btn.config(command=add_files)
+        add_folder_btn.config(command=add_folder)
+        clear_src_btn.config(command=clear_sources)
 
         def load_editor() -> None:
             clear_editor()
@@ -2110,6 +2203,7 @@ class VideoMergerApp:
             load_editor()
 
         src_tree.bind("<<TreeviewSelect>>", on_src_select)
+        refresh_src_tree()
         if src_paths:
             src_tree.selection_set("0")
             current_src[0] = src_paths[0]
@@ -2202,7 +2296,7 @@ class VideoMergerApp:
             try:
                 items = build_plan()
             except ValueError as exc:
-                messagebox.showerror("片段裁剪", str(exc), parent=win)
+                messagebox.showerror("片段裁剪", str(exc), parent=host)
                 return
             plan_items.clear()
             plan_items.extend(items)
@@ -2223,7 +2317,7 @@ class VideoMergerApp:
         def apply_rename() -> None:
             sel = plan_tree.selection()
             if not sel:
-                messagebox.showinfo("未选中", "请先在清单里选中要改名的片段。", parent=win)
+                messagebox.showinfo("未选中", "请先在清单里选中要改名的片段。", parent=host)
                 return
             it = next((x for x in plan_items if str(x["index"]) == sel[0]), None)
             if it is None:
@@ -2250,19 +2344,19 @@ class VideoMergerApp:
 
         def start_export() -> None:
             if not plan_items:
-                messagebox.showwarning("先生成清单", "请先点击「生成清单」。", parent=win)
+                messagebox.showwarning("先生成清单", "请先点击「生成清单」。", parent=host)
                 return
             valid = [x for x in plan_items if x["status"] == "ok"]
             if not valid:
-                messagebox.showwarning("没有有效区间", "请先填好至少一个有效的裁剪区间。", parent=win)
+                messagebox.showwarning("没有有效区间", "请先填好至少一个有效的裁剪区间。", parent=host)
                 return
             if any(Path(x["out_path"]).exists() for x in valid):
-                if not messagebox.askyesno("覆盖文件", "部分输出文件已存在，是否覆盖？", parent=win):
+                if not messagebox.askyesno("覆盖文件", "部分输出文件已存在，是否覆盖？", parent=host):
                     return
 
             for src in src_paths:
                 if ensure_info(src) is None:
-                    messagebox.showerror("片段裁剪", f"读不出视频信息：{Path(src).name}", parent=win)
+                    messagebox.showerror("片段裁剪", f"读不出视频信息：{Path(src).name}", parent=host)
                     return
 
             crf_text = self.crf_var.get().split("（", 1)[0]
@@ -2299,23 +2393,17 @@ class VideoMergerApp:
             self._save_tasks()
             self.append_log(f"裁剪已入队：{label}（{len(clip_plan)} 段）")
             self._ensure_queue()
-            win.destroy()
+            self._show_page("merge")
 
         btn_row = ttk.Frame(body)
         btn_row.pack(side=tk.BOTTOM, fill=tk.X, pady=(10, 0))
         ttk.Button(btn_row, text="生成清单", command=generate).pack(side=tk.LEFT)
         ttk.Button(btn_row, text="套用模板", command=reapply_template).pack(side=tk.LEFT, padx=(8, 0))
-        ttk.Button(btn_row, text="取消", command=win.destroy, width=9).pack(side=tk.RIGHT)
         ttk.Button(
             btn_row, text="导出片段", command=start_export,
             style="Accent.TButton", width=12,
         ).pack(side=tk.RIGHT, padx=(0, 8))
         plan_tree.pack(fill=tk.BOTH, expand=True, pady=(10, 0))
-
-        def _on_close() -> None:
-            self.export_win = None
-            win.destroy()
-        win.protocol("WM_DELETE_WINDOW", _on_close)
 
     def open_screenshot_export(self) -> None:
         """P2-1：批量给选中素材抽取封面/截图为 JPG，不进合并队列、不动源文件。"""

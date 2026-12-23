@@ -80,12 +80,13 @@ check("无集号保持", statuses.count("keep"), 1)
 app.regularize_win.destroy()
 app.regularize_win = None
 
-# ---------------- P3-1 片段裁剪对话框 ----------------
+# ---------------- P3-1 片段裁剪页（独立列表 + 导航切换） ----------------
 print()
-print("=== P3-1 片段裁剪 ===")
+print("=== P3-1 片段裁剪页 ===")
+app.crop_paths = list(files)
 app.open_segment_export()
 root.update_idletasks()
-check("裁剪窗口已创建", app.export_win is not None, True)
+check("裁剪页已构建", app.crop_built, True)
 
 
 def _all_trees(w):
@@ -100,11 +101,14 @@ def _all_trees(w):
     return out
 
 
-clip_trees = _all_trees(app.export_win)
+clip_trees = _all_trees(app.crop_page)
 check("源列表 + 清单表两张", len(clip_trees), 2)
 check("源列表载入 3 个素材", len(clip_trees[0].get_children()), 3)
-app.export_win.destroy()
-app.export_win = None
+check("裁剪列表与合并列表独立", app.crop_paths is not app.paths, True)
+app._show_page("merge")
+root.update_idletasks()
+check("切回后当前页为合并", app.current_page, "merge")
+check("合并列表未被裁剪页清空", len(app.paths), 3)
 
 # ---------------- P1-1 缩略图开关 ----------------
 print()
