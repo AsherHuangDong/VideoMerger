@@ -1,5 +1,7 @@
 """与界面、合并计算无关的纯函数：格式化、时间码解析、文件名提取、大小统计。"""
 
+import csv
+import io
 import re
 import time
 from pathlib import Path
@@ -212,3 +214,58 @@ def task_reason(task) -> str:
     if not reason:
         reason = getattr(task, "verify_detail", "") or ""
     return reason.strip()
+
+
+def trims_to_csv(rows: list[tuple[str, float, float]], fps: float = 25.0) -> str:
+    """片段清单 → CSV 文本（带 UTF-8 BOM，便于 Excel 直接打开）。
+
+    ``rows`` 为 ``(文件名, 开始秒, 结束秒)`` 三元组列表。
+    """
+    buf = io.StringIO()
+    buf.write("\ufeff")
+    writer = csv.writer(buf)
+    writer.writerow(["文件名", "开始", "结束"])
+    for name, start, end in rows:
+        writer.writerow([name, format_timecode(start, fps), format_timecode(end, fps)])
+    return buf.getvalue()
+
+
+def parse_trims_csv(text: str) -> list[dict]:
+    """解析片段清单 CSV。
+
+    返回逐项 dict：``index / name / start / end / status / reason``，
+    ``start / end`` 为秒（未通过校验时为 None），status ∈ ``ok / invalid``。
+    非法行逐项标注、不中断整批；表头自动跳过。
+    """
+    out: list[dict] = []
+    reader = csv.reader(io.StringIO(text or ""))
+    rows = [r for r in reader if any((c or "").strip() for c in r)]
+    if not rows:
+        return out
+    has_header = any(("文件名" in c or "开始" in c) for c in rows[0])
+    body = rows[1:] if has_header else rows
+    for i, raw in enumerate(body, start=2):
+        name = (raw[0] if len(raw) > 0 else "").strip()
+        start_t = (raw[1] if len(raw) > 1 else "").strip()
+        end_t = (raw[2] if len(raw) > 2 else "").strip()
+        item: dict[str, object] = {
+            "index": i, "name": name, "start": None, "end": None,
+            "status": "ok", "reason": "",
+        }
+        if not name:
+            item["status"], item["reason"] = "invalid", "缺少文件名"
+            out.append(item)
+            continue
+        start = parse_timecode(start_t, 25.0)
+        end = parse_timecode(end_t, 25.0)
+        if start is None or end is None:
+            item["status"], item["reason"] = "invalid", "时间格式不对"
+            out.append(item)
+            continue
+        if end <= start:
+            item["status"], item["reason"] = "invalid", "结束必须晚于开始"
+            out.append(item)
+            continue
+        item["start"], item["end"] = round(start, 3), round(end, 3)
+        out.append(item)
+    return out

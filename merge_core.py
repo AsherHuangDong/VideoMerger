@@ -23,6 +23,12 @@ VIDEO_EXTS = {
     ".flv", ".wmv", ".mpg", ".mpeg", ".3gp", ".vob",
 }
 
+# 转封装可输出的目标容器：后缀 -> 界面标签。
+REMUX_TARGETS: dict[str, str] = {
+    "mp4": "MP4 (.mp4)", "mkv": "MKV (.mkv)", "mov": "MOV (.mov)",
+    "avi": "AVI (.avi)", "webm": "WebM (.webm)",
+}
+
 FALLBACK_FFMPEG_DIRS = [
     r"C:\ffmpeg\bin",
     r"C:\Program Files\ffmpeg\bin",
@@ -816,6 +822,126 @@ def build_screenshot_cmd(
         "-ss", f"{max(0.0, seek):.2f}", "-i", src,
         "-frames:v", "1", "-q:v", str(int(quality)),
         "-f", "image2", dst,
+    ]
+
+
+def plan_remux_exports(
+    sources: list[str], out_dir: str, target: str,
+) -> list[dict]:
+    """容器转封装规划（P2-2）：流复制换容器，不重编码；纯规划不落盘。
+
+    ``target`` 为目标容器后缀（mp4/mkv/mov/avi/webm）。返回逐项 dict：
+    ``index / path / src_name / out_path / status / reason``，
+    status ∈ ``ok / invalid``。与原容器相同或目标不受支持时标 invalid。
+    """
+    target = (target or "").lower().lstrip(".")
+    out_dir_path = Path(out_dir)
+    planned: list[dict] = []
+    for index, src in enumerate(sources, start=1):
+        src_path = Path(src)
+        item: dict[str, object] = {
+            "index": index, "path": src, "src_name": src_path.name,
+            "out_path": "", "status": "ok", "reason": "",
+        }
+        if target not in REMUX_TARGETS:
+            item["status"], item["reason"] = "invalid", "不支持的目标容器"
+            planned.append(item)
+            continue
+        if src_path.suffix.lower() == f".{target}":
+            item["status"], item["reason"] = "invalid", "与原容器相同，跳过"
+            planned.append(item)
+            continue
+        safe_stem = _ILLEGAL_NAME_CHARS.sub("", src_path.stem).strip(" _-.") or f"片段{index:02d}"
+        item["out_path"] = str(out_dir_path / f"{safe_stem}.{target}")
+        planned.append(item)
+    return planned
+
+
+def build_remux_cmd(src: str, dst: str, ffmpeg: str) -> list[str]:
+    """转封装命令：`-c copy` 直接搬家流，不重编码画面与音频。"""
+    return [ffmpeg, "-y", "-loglevel", "error", "-nostdin",
+            "-i", src, "-c", "copy", dst]
+
+
+# 音轨编码 → 抽取文件扩展名；字幕编码 → 扩展名（仅文本字幕可抽取）。
+_AUDIO_EXTS: dict[str, str] = {
+    "aac": "m4a", "mp3": "mp3", "ac3": "ac3", "eac3": "ac3",
+    "flac": "flac", "opus": "ogg", "vorbis": "ogg", "alac": "m4a",
+    "pcm_s16le": "wav", "pcm_s24le": "wav", "pcm_f32le": "wav",
+}
+_SUBTITLE_EXTS: dict[str, str] = {
+    "subrip": "srt", "srt": "srt", "ass": "ass", "ssa": "ass",
+    "mov_text": "srt", "webvtt": "vtt",
+}
+# 图片型字幕（PGS/VOBSUB 等）无法流复制成文本字幕，标注不支持。
+_SUBTITLE_IMAGE_CODECS = {"pgd", "pgssub", "dvd_subtitle", "hdmv_pgs_subtitle"}
+
+
+def track_extract_extension(codec: str, kind: str) -> str:
+    """按编码类型推断抽取文件扩展名；字幕为图片型时返回空串（不可抽取）。"""
+    codec = (codec or "").lower()
+    if kind == "audio":
+        return _AUDIO_EXTS.get(codec, "mka")
+    if codec in _SUBTITLE_IMAGE_CODECS:
+        return ""
+    return _SUBTITLE_EXTS.get(codec, "srt")
+
+
+def probe_track_streams(path: str, ffprobe: str) -> list[dict]:
+    """枚举素材里的音频轨与字幕轨（不改动现有 MediaInfo 探测）。
+
+    返回逐项 dict：``index / kind / codec / language``；探测失败返回空列表。
+    """
+    if not ffprobe:
+        return []
+    cmd = [
+        ffprobe, "-v", "error", "-show_entries",
+        "stream=index,codec_type,codec_name:stream_tags=language",
+        "-of", "json", path,
+    ]
+    try:
+        result = subprocess.run(
+            cmd, capture_output=True, text=True, encoding="utf-8",
+            errors="replace", timeout=60, creationflags=no_window_flags(),
+        )
+    except (OSError, subprocess.SubprocessError):
+        return []
+    if result.returncode != 0:
+        return []
+    try:
+        payload = json.loads(result.stdout or "{}")
+    except ValueError:
+        return []
+    tracks: list[dict] = []
+    audio_n = 0
+    subtitle_n = 0
+    for stream in payload.get("streams", []):
+        kind = stream.get("codec_type")
+        if kind not in ("audio", "subtitle"):
+            continue
+        if kind == "audio":
+            ordinal = audio_n
+            audio_n += 1
+        else:
+            ordinal = subtitle_n
+            subtitle_n += 1
+        tracks.append({
+            "index": ordinal,
+            "kind": "audio" if kind == "audio" else "subtitle",
+            "codec": str(stream.get("codec_name") or ""),
+            "language": str(stream.get("tags", {}).get("language") or ""),
+        })
+    return tracks
+
+
+def build_track_extract_cmd(
+    src: str, dst: str, track_index: int, kind: str, ffmpeg: str,
+) -> list[str]:
+    """抽取单条音轨/字幕轨命令：`-c copy` 流复制，不重编码。"""
+    selector = "a" if kind == "audio" else "s"
+    return [
+        ffmpeg, "-y", "-loglevel", "error", "-nostdin", "-i", src,
+        "-map", f"0:{selector}:{track_index}", "-c", "copy", dst,
     ]
 
 

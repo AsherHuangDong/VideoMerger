@@ -12,9 +12,11 @@ sys.stdout.reconfigure(encoding="utf-8", line_buffering=True)
 sys.path.insert(0, r"D:\tools\VideoMerger")
 
 from merge_core import (  # noqa: E402
-    build_screenshot_cmd, plan_regularize_names,
-    plan_segment_exports, plan_screenshot_exports,
+    build_remux_cmd, build_screenshot_cmd, build_track_extract_cmd,
+    plan_regularize_names, plan_remux_exports, plan_segment_exports,
+    plan_screenshot_exports, probe_track_streams, track_extract_extension,
 )
+from merger.utils import trims_to_csv, parse_trims_csv  # noqa: E402
 
 bad = 0
 
@@ -118,6 +120,47 @@ check("命令含定位/单帧/质量", cmd[1:9], ["-y", "-loglevel", "error", "-
                                         "-ss", "10.00", "-i", shots[0]])
 check("命令出单帧 JPG",
       "-frames:v" in cmd and "-q:v" in cmd and cmd[-1].endswith(".jpg"), True)
+
+print()
+print("=== P2-2 容器转封装规划 ===")
+mkv_src = [make("母片A.mp4")]
+remux = plan_remux_exports(mkv_src, str(WORK), "mkv")
+check("mp4 → mkv 有效", remux[0]["status"], "ok")
+check("输出 .mkv", Path(remux[0]["out_path"]).name, "母片A.mkv")
+same = plan_remux_exports(mkv_src, str(WORK), "mp4")
+check("同容器跳过", same[0]["status"], "invalid")
+check("同容器原因", same[0]["reason"], "与原容器相同，跳过")
+bad_target = plan_remux_exports(mkv_src, str(WORK), "mpeg")
+check("不支持容器标 invalid", bad_target[0]["status"], "invalid")
+r_cmd = build_remux_cmd(mkv_src[0], str(WORK / "x.mkv"), "ffmpeg")
+check("转封装流复制",
+      "-c" in r_cmd and "copy" in r_cmd and r_cmd[-1].endswith(".mkv"), True)
+
+print()
+print("=== P2-3 片段清单 CSV 往返 ===")
+csv_text = trims_to_csv([("剧集01.mp4", 1.0, 5.5), ("剧集02.mp4", 0.0, 3.0)])
+parsed = parse_trims_csv(csv_text)
+check("CSV 两行", len(parsed), 2)
+check("首行匹配", parsed[0]["name"], "剧集01.mp4")
+check("开始秒数", round(parsed[0]["start"], 2), 1.0)
+check("结束秒数(帧粒度往返)", 5.4 <= parsed[0]["end"] <= 5.52, True)
+
+broken = parse_trims_csv("文件名,开始,结束\n坏片.mp4,00:00:05:00,00:00:03:00\n,00:00:01,00:00:02")
+check("倒序/缺名逐项标注", [r["status"] for r in broken], ["invalid", "invalid"])
+check("倒序原因", broken[0]["reason"], "结束必须晚于开始")
+
+print()
+print("=== P2-4 音轨/字幕抽取 ===")
+check("AAC 音轨扩展名", track_extract_extension("aac", "audio"), "m4a")
+check("MP3 音轨扩展名", track_extract_extension("mp3", "audio"), "mp3")
+check("SRT 字幕扩展名", track_extract_extension("subrip", "subtitle"), "srt")
+check("PGS 图片字幕不可抽取", track_extract_extension("pgssub", "subtitle"), "")
+acmd = build_track_extract_cmd("src.mp4", "out.m4a", 0, "audio", "ffmpeg")
+check("音轨映射", acmd[8], "0:a:0")
+scmd = build_track_extract_cmd("src.mkv", "out.srt", 1, "subtitle", "ffmpeg")
+check("字幕映射", scmd[8], "0:s:1")
+check("轨抽取流复制", "-c" in acmd and "copy" in acmd, True)
+check("不存在素材探测为空", probe_track_streams(str(WORK / "nope.mp4"), "ffprobe"), [])
 
 print()
 print(f"失败 {bad} 项")

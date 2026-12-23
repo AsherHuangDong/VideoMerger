@@ -131,6 +131,35 @@ check("素材表 3 行", len(trees[0].get_children()), 3)
 app.screenshot_win.destroy()
 app.screenshot_win = None
 
+# ---------------- P2-2 容器转封装对话框 ----------------
+print()
+print("=== P2-2 容器转封装 ===")
+app.open_remux_export()
+root.update_idletasks()
+check("转封装窗口已创建", app.remux_win is not None, True)
+check("素材表 + 结果表两张", len(all_trees(app.remux_win)), 2)
+app.remux_win.destroy()
+app.remux_win = None
+
+# ---------------- P2-4 音轨/字幕抽取对话框 ----------------
+print()
+print("=== P2-4 音轨/字幕抽取 ===")
+app.open_track_extract()
+root.update_idletasks()
+check("轨抽取窗口已创建", app.track_win is not None, True)
+check("素材表 + 结果表两张", len(all_trees(app.track_win)), 2)
+app.track_win.destroy()
+app.track_win = None
+
+# ---------------- P2-3 CSV 导入导出（守卫路径） ----------------
+print()
+print("=== P2-3 片段清单 CSV ===")
+app.export_trim_csv()  # 无裁剪区间 → 弹信息框后返回
+root.update_idletasks()
+app.import_trim_csv()  # 未选文件 → 直接返回
+root.update_idletasks()
+check("CSV 处理器无异常退出", True, True)
+
 root.destroy()
 print()
 print(f"失败 {bad} 项")

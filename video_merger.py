@@ -42,6 +42,8 @@ from merge_core import (
     build_screenshot_cmd,
     build_series_name,
     build_series_parts,
+    build_remux_cmd,
+    build_track_extract_cmd,
     can_stream_copy,
     canvas_size_for_ratio,
     check_file_health,
@@ -66,8 +68,12 @@ from merge_core import (
     plan_regularize_names,
     plan_segment_exports,
     plan_screenshot_exports,
+    plan_remux_exports,
+    probe_track_streams,
+    track_extract_extension,
     prepare_selective,
     probe,
+    REMUX_TARGETS,
     probe_chapters,
     read_log_tail,
     render_name_template,
@@ -97,6 +103,7 @@ from merger.utils import (
     extract_chinese_name, format_time, format_clock, parse_clock,
     frames_per_second, format_timecode, timecode_hint, parse_timecode,
     format_size, total_source_size, short_text, task_reason,
+    trims_to_csv, parse_trims_csv,
 )
 from merger.models import MergeTask
 from merger.config import load_config, save_config
@@ -442,6 +449,10 @@ class VideoMergerApp:
         edit_menu.add_command(label="批量规整文件名...", command=self.open_regularize_names)
         edit_menu.add_command(label="多段区间导出...", command=self.open_segment_export)
         edit_menu.add_command(label="封面/截图抽取...", command=self.open_screenshot_export)
+        edit_menu.add_command(label="容器转封装...", command=self.open_remux_export)
+        edit_menu.add_command(label="导出片段清单 CSV...", command=self.export_trim_csv)
+        edit_menu.add_command(label="导入片段清单 CSV...", command=self.import_trim_csv)
+        edit_menu.add_command(label="抽取音轨/字幕...", command=self.open_track_extract)
         edit_menu.add_separator()
         edit_menu.add_command(label="↑ 上移", command=lambda: self.move_selected(-1))
         edit_menu.add_command(label="↓ 下移", command=lambda: self.move_selected(1))
@@ -497,6 +508,8 @@ class VideoMergerApp:
         self.regularize_btn.pack(side=tk.LEFT, padx=6)
         self.screenshot_btn = ttk.Button(bar1, text="截图抽取", command=self.open_screenshot_export, width=9)
         self.screenshot_btn.pack(side=tk.LEFT, padx=6)
+        self.remux_btn = ttk.Button(bar1, text="转封装", command=self.open_remux_export, width=9)
+        self.remux_btn.pack(side=tk.LEFT, padx=6)
         self.thumbs_cb = ttk.Checkbutton(
             bar1, text="缩略图", variable=self.thumbs_enabled,
             command=self.toggle_thumbs,
@@ -628,6 +641,8 @@ class VideoMergerApp:
         self.context_menu.add_command(label="清除裁剪", command=self.clear_selected_trim)
         self.context_menu.add_command(label="多段区间导出…", command=self.open_segment_export)
         self.context_menu.add_command(label="封面/截图抽取…", command=self.open_screenshot_export)
+        self.context_menu.add_command(label="容器转封装…", command=self.open_remux_export)
+        self.context_menu.add_command(label="抽取音轨/字幕…", command=self.open_track_extract)
         self.context_menu.add_separator()
         self.context_menu.add_command(label="复制文件名", command=self.copy_selected_names)
         self.context_menu.add_separator()
@@ -1323,6 +1338,79 @@ class VideoMergerApp:
         self.refresh_list()
         self.append_log(f"已清除 {removed} 个素材的裁剪区间（恢复整段参与合并）。")
         self.status_var.set(f"已清除 {removed} 个素材的裁剪区间")
+
+    def export_trim_csv(self) -> None:
+        """把当前裁剪区间导出为片段清单 CSV（P2-3）。"""
+        rows: list[tuple[str, float, float]] = []
+        for p in self.paths:
+            pair = self.trims.get(p)
+            if pair:
+                info = self.infos.get(p)
+                fps = info.time_fps if info else 25.0
+                rows.append((Path(p).name, pair[0], pair[1]))
+        if not rows:
+            messagebox.showinfo("没有裁剪区间", "当前列表没有设置裁剪区间的素材。")
+            return
+        path = filedialog.asksaveasfilename(
+            title="导出片段清单", defaultextension=".csv",
+            initialfile="片段清单.csv",
+            filetypes=[("CSV 表格", "*.csv")])
+        if not path:
+            return
+        try:
+            Path(path).write_text(trims_to_csv(rows), encoding="utf-8")
+        except OSError as exc:
+            messagebox.showerror("导出失败", f"写入 CSV 失败：{exc}")
+            return
+        self.append_log(f"已导出 {len(rows)} 条片段清单：{Path(path).name}。")
+        self.status_var.set(f"已导出 {len(rows)} 条片段清单")
+
+    def import_trim_csv(self) -> None:
+        """从片段清单 CSV 导入裁剪区间，按文件名匹配当前列表（P2-3）。"""
+        if getattr(self, "busy", False) and not self.queue_running:
+            messagebox.showinfo("正在处理", "合并进行中，暂时不能修改裁剪区间。")
+            return
+        path = filedialog.askopenfilename(
+            title="导入片段清单", filetypes=[("CSV 表格", "*.csv")])
+        if not path:
+            return
+        try:
+            text = Path(path).read_text(encoding="utf-8-sig")
+        except OSError as exc:
+            messagebox.showerror("读取失败", f"读取 CSV 失败：{exc}")
+            return
+        plan = parse_trims_csv(text)
+        if not plan:
+            messagebox.showwarning("清单为空", "CSV 里没有可识别的片段行。")
+            return
+        by_name = {Path(p).name: p for p in self.paths}
+        matched, unmatched, invalid = 0, [], 0
+        for item in plan:
+            if item["status"] != "ok":
+                invalid += 1
+                continue
+            target = by_name.get(item["name"])
+            if not target:
+                unmatched.append(item["name"])
+                continue
+            info = self.infos.get(target)
+            total = (info.video_duration or info.duration) if info else 0.0
+            if total > 0 and item["start"] > total - 0.05:
+                invalid += 1
+                continue
+            end = min(item["end"], total) if total > 0 else item["end"]
+            self.trims[target] = (round(item["start"], 3), round(end, 3))
+            matched += 1
+        self.refresh_list()
+        summary = f"已导入 {matched} 条裁剪区间"
+        if unmatched:
+            summary += f"；未匹配 {len(unmatched)} 个：{', '.join(unmatched[:5])}"
+        if invalid:
+            summary += f"；无效 {invalid} 条"
+        self.append_log(f"片段清单导入：{summary}。")
+        self.status_var.set(summary)
+        if not matched:
+            messagebox.showwarning("未导入任何区间", summary)
 
     def apply_trim_inputs(self, path: str, start_text: str, end_text: str, parent=None) -> bool:
         """把输入框里的开始/结束时间写进裁剪表；非法输入弹框并返回 False。"""
@@ -2317,6 +2405,345 @@ class VideoMergerApp:
 
         def _on_close() -> None:
             self.screenshot_win = None
+            win.destroy()
+        win.protocol("WM_DELETE_WINDOW", _on_close)
+
+    def open_remux_export(self) -> None:
+        """P2-2：批量转封装（流复制换容器），不重编码、不进合并队列、不动源文件。"""
+        existing = getattr(self, "remux_win", None)
+        if existing is not None:
+            try:
+                if existing.winfo_exists():
+                    existing.deiconify()
+                    existing.lift()
+                    return
+            except tk.TclError:
+                pass
+        if not self.paths:
+            messagebox.showinfo("没有素材", "请先添加需要转封装的视频。")
+            return
+
+        ffmpeg = find_binary("ffmpeg", self.ffmpeg_var.get().strip() or None)
+        if not ffmpeg:
+            messagebox.showerror("找不到 FFmpeg", "请先在偏好设置里指定 ffmpeg.exe。")
+            return
+
+        selected = self._selected_paths()
+        ordered: list[str] = selected or list(self.paths)
+        seen: set[str] = set()
+        sources = [p for p in ordered if not (p in seen or seen.add(p))]
+
+        win = tk.Toplevel(self.root)
+        self.remux_win = win
+        win.title("容器转封装 · 视频无损合并")
+        win.transient(self.root)
+        win.geometry("700x500")
+        body = ttk.Frame(win, padding=(14, 12))
+        body.pack(fill=tk.BOTH, expand=True)
+        ttk.Label(body, text="容器转封装", style="Title.TLabel").pack(anchor=tk.W)
+        ttk.Label(
+            body,
+            text="流复制换容器，不重编码画面与音频；不影响合并队列与源文件。编码与目标容器不兼容时会在结果里标注。",
+            style="Hint.TLabel",
+        ).pack(anchor=tk.W, pady=(2, 8))
+
+        out_dir_var = tk.StringVar(
+            value=str(Path(sources[0]).parent) if sources else "")
+        target_var = tk.StringVar(value="mkv")
+
+        dir_row = ttk.Frame(body)
+        dir_row.pack(fill=tk.X)
+        ttk.Label(dir_row, text="输出目录：").pack(side=tk.LEFT)
+        ttk.Entry(dir_row, textvariable=out_dir_var).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=6)
+
+        def pick_dir() -> None:
+            path = filedialog.askdirectory(title="转封装保存到哪个文件夹")
+            if path:
+                out_dir_var.set(path)
+        ttk.Button(dir_row, text="浏览…", width=7, command=pick_dir).pack(side=tk.LEFT)
+
+        target_row = ttk.Frame(body)
+        target_row.pack(fill=tk.X, pady=(10, 0))
+        ttk.Label(target_row, text="目标容器：").pack(side=tk.LEFT)
+        target_box = ttk.Combobox(
+            target_row, textvariable=target_var, state="readonly",
+            width=14, values=list(REMUX_TARGETS.values()))
+        target_box.pack(side=tk.LEFT, padx=6)
+
+        ttk.Label(body, text=f"将处理 {len(sources)} 个素材：",
+                  style="Hint.TLabel").pack(anchor=tk.W, pady=(10, 0))
+        src_tree = ttk.Treeview(body, columns=("src",), show="headings", height=4)
+        src_tree.heading("src", text="素材")
+        src_tree.column("src", anchor=tk.W)
+        for p in sources:
+            src_tree.insert("", tk.END, values=(Path(p).name,))
+
+        result_tree = ttk.Treeview(
+            body, columns=("src", "output", "status"), show="headings", height=5)
+        for key, text, width, anchor in (
+            ("src", "素材", 260, tk.W), ("output", "输出文件", 240, tk.W),
+            ("status", "状态", 110, tk.CENTER),
+        ):
+            result_tree.heading(key, text=text)
+            result_tree.column(key, width=width, anchor=anchor)
+        result_tree.tag_configure("bad", foreground="#C0453C")
+        result_tree.tag_configure("ok", foreground="#2C7A62")
+
+        status_var = tk.StringVar(value="")
+        ttk.Label(body, textvariable=status_var, style="Hint.TLabel").pack(anchor=tk.W, pady=(8, 0))
+
+        def start_export() -> None:
+            target_ext = [k for k, v in REMUX_TARGETS.items() if v == target_var.get()]
+            target = target_ext[0] if target_ext else target_var.get().strip().lower().lstrip(".")
+            out_dir = out_dir_var.get().strip() or str(Path(sources[0]).parent)
+            plan = plan_remux_exports(sources, out_dir, target)
+            valid = [p for p in plan if p["status"] == "ok"]
+            if not valid:
+                messagebox.showwarning("没有可处理的素材", "目标容器与原容器相同或不受支持。", parent=win)
+                return
+            if any(Path(p["out_path"]).exists() for p in valid):
+                if not messagebox.askyesno(
+                    "覆盖文件", "部分输出文件已存在，是否覆盖？", parent=win):
+                    return
+
+            cancel_event = threading.Event()
+            for item in result_tree.get_children():
+                result_tree.delete(item)
+            for p in plan:
+                result_tree.insert(
+                    "", tk.END, iid=str(p["index"]),
+                    values=(Path(p["path"]).name, Path(p["out_path"]).name,
+                            p["reason"] or "待转封装"),
+                    tags=["bad"] if p["status"] == "invalid" else [])
+            status_var.set(f"开始转封装 {len(valid)} 个…")
+            win.update_idletasks()
+
+            def worker() -> None:
+                done = 0
+                failures: list[str] = []
+                for p in plan:
+                    if p["status"] != "ok":
+                        continue
+                    out = p["out_path"]
+                    try:
+                        Path(out).parent.mkdir(parents=True, exist_ok=True)
+                        cmd = build_remux_cmd(p["path"], out, ffmpeg)
+                        rc, stderr = run_ffmpeg_step(cmd, cancel_event)
+                        if rc == 0 and Path(out).is_file():
+                            done += 1
+                            win.after(0, lambda p=p: result_tree.item(
+                                str(p["index"]), tags=["ok"]))
+                        else:
+                            failures.append(f"{Path(out).name}: {(stderr or '')[-200:]}")
+                            win.after(0, lambda p=p: result_tree.item(
+                                str(p["index"]), tags=["bad"]))
+                    except Exception as exc:  # noqa: BLE001
+                        failures.append(f"{Path(out).name}: {exc}")
+                        win.after(0, lambda p=p: result_tree.item(
+                            str(p["index"]), tags=["bad"]))
+                win.after(0, lambda: finish(done, failures))
+
+            def finish(done: int, failures: list[str]) -> None:
+                status_var.set(f"完成 {done} 个" + (f"，失败 {len(failures)} 个" if failures else ""))
+                self.append_log(f"容器转封装：完成 {done} 个"
+                                + (f"，失败 {len(failures)} 个" if failures else ""))
+                if failures:
+                    messagebox.showerror("部分转封装失败", "\n".join(failures[:8]), parent=win)
+
+            threading.Thread(target=worker, daemon=True).start()
+
+        btn_row = ttk.Frame(body)
+        btn_row.pack(side=tk.BOTTOM, fill=tk.X, pady=(10, 0))
+        ttk.Button(btn_row, text="关闭", command=win.destroy, width=9).pack(side=tk.RIGHT)
+        ttk.Button(
+            btn_row, text="开始转封装", command=start_export,
+            style="Accent.TButton", width=12,
+        ).pack(side=tk.RIGHT, padx=(0, 8))
+        result_tree.pack(fill=tk.BOTH, expand=True, pady=(10, 0))
+        src_tree.pack(fill=tk.X, pady=(6, 0))
+
+        def _on_close() -> None:
+            self.remux_win = None
+            win.destroy()
+        win.protocol("WM_DELETE_WINDOW", _on_close)
+
+    def open_track_extract(self) -> None:
+        """P2-4：抽取素材里的音轨/字幕轨为独立文件；不替换、不混流、不动源文件。"""
+        existing = getattr(self, "track_win", None)
+        if existing is not None:
+            try:
+                if existing.winfo_exists():
+                    existing.deiconify()
+                    existing.lift()
+                    return
+            except tk.TclError:
+                pass
+        if not self.paths:
+            messagebox.showinfo("没有素材", "请先添加需要抽取音轨/字幕的视频。")
+            return
+
+        ffmpeg = find_binary("ffmpeg", self.ffmpeg_var.get().strip() or None)
+        ffprobe = find_binary(
+            "ffprobe", str(Path(ffmpeg).with_name("ffprobe.exe")) if ffmpeg else None)
+        if not ffmpeg or not ffprobe:
+            messagebox.showerror("找不到 FFmpeg", "请先在偏好设置里指定 ffmpeg.exe。")
+            return
+
+        selected = self._selected_paths()
+        ordered: list[str] = selected or list(self.paths)
+        seen: set[str] = set()
+        sources = [p for p in ordered if not (p in seen or seen.add(p))]
+
+        win = tk.Toplevel(self.root)
+        self.track_win = win
+        win.title("音轨 / 字幕抽取 · 视频无损合并")
+        win.transient(self.root)
+        win.geometry("720x520")
+        body = ttk.Frame(win, padding=(14, 12))
+        body.pack(fill=tk.BOTH, expand=True)
+        ttk.Label(body, text="音轨 / 字幕抽取", style="Title.TLabel").pack(anchor=tk.W)
+        ttk.Label(
+            body,
+            text="把现有音轨/字幕轨抽成独立文件（流复制，不重编码）；不替换、不混流，也不改动源文件。",
+            style="Hint.TLabel",
+        ).pack(anchor=tk.W, pady=(2, 8))
+
+        out_dir_var = tk.StringVar(
+            value=str(Path(sources[0]).parent) if sources else "")
+        kind_var = tk.StringVar(value="all")
+
+        dir_row = ttk.Frame(body)
+        dir_row.pack(fill=tk.X)
+        ttk.Label(dir_row, text="输出目录：").pack(side=tk.LEFT)
+        ttk.Entry(dir_row, textvariable=out_dir_var).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=6)
+
+        def pick_dir() -> None:
+            path = filedialog.askdirectory(title="抽取轨保存到哪个文件夹")
+            if path:
+                out_dir_var.set(path)
+        ttk.Button(dir_row, text="浏览…", width=7, command=pick_dir).pack(side=tk.LEFT)
+
+        kind_box = ttk.Frame(body)
+        kind_box.pack(fill=tk.X, pady=(10, 0))
+        ttk.Label(kind_box, text="抽取范围：").pack(side=tk.LEFT)
+        ttk.Radiobutton(kind_box, text="全部轨", variable=kind_var, value="all").pack(side=tk.LEFT, padx=(8, 0))
+        ttk.Radiobutton(kind_box, text="仅音轨", variable=kind_var, value="audio").pack(side=tk.LEFT, padx=(8, 0))
+        ttk.Radiobutton(kind_box, text="仅字幕", variable=kind_var, value="subtitle").pack(side=tk.LEFT, padx=(8, 0))
+
+        ttk.Label(body, text=f"将处理 {len(sources)} 个素材：",
+                  style="Hint.TLabel").pack(anchor=tk.W, pady=(10, 0))
+        src_tree = ttk.Treeview(body, columns=("src",), show="headings", height=4)
+        src_tree.heading("src", text="素材")
+        src_tree.column("src", anchor=tk.W)
+        for p in sources:
+            src_tree.insert("", tk.END, values=(Path(p).name,))
+
+        result_tree = ttk.Treeview(
+            body, columns=("src", "track", "output", "status"), show="headings", height=5)
+        for key, text, width, anchor in (
+            ("src", "素材", 230, tk.W), ("track", "轨", 110, tk.W),
+            ("output", "输出文件", 220, tk.W), ("status", "状态", 110, tk.CENTER),
+        ):
+            result_tree.heading(key, text=text)
+            result_tree.column(key, width=width, anchor=anchor)
+        result_tree.tag_configure("bad", foreground="#C0453C")
+        result_tree.tag_configure("ok", foreground="#2C7A62")
+
+        status_var = tk.StringVar(value="")
+        ttk.Label(body, textvariable=status_var, style="Hint.TLabel").pack(anchor=tk.W, pady=(8, 0))
+
+        def start_extract() -> None:
+            out_dir = out_dir_var.get().strip() or str(Path(sources[0]).parent)
+            kind = kind_var.get()
+            plan: list[dict] = []
+            for src in sources:
+                src_path = Path(src)
+                stem = re.sub(r'[<>:"/\\|?*]', "", src_path.stem).strip(" _-.") or "片段"
+                for t in probe_track_streams(src, ffprobe):
+                    if kind != "all" and t["kind"] != kind:
+                        continue
+                    ext = track_extract_extension(t["codec"], t["kind"])
+                    label = "audio" if t["kind"] == "audio" else "sub"
+                    item: dict[str, object] = {
+                        "index": len(plan) + 1, "path": src,
+                        "track_index": t["index"], "kind": t["kind"],
+                        "track_label": f"{label}{t['index']} ({t['codec']})",
+                        "out_path": "", "status": "ok", "reason": "",
+                    }
+                    if not ext:
+                        item["status"], item["reason"] = "invalid", "图片型字幕不可抽取"
+                    else:
+                        item["out_path"] = str(Path(out_dir) / f"{stem}_{label}{t['index']}.{ext}")
+                    plan.append(item)
+            valid = [p for p in plan if p["status"] == "ok"]
+            if not valid:
+                messagebox.showwarning("没有可抽取的轨", "未发现符合范围的音轨/字幕轨，或全部为不可抽取类型。", parent=win)
+                return
+            if any(Path(p["out_path"]).exists() for p in valid):
+                if not messagebox.askyesno(
+                    "覆盖文件", "部分输出文件已存在，是否覆盖？", parent=win):
+                    return
+
+            cancel_event = threading.Event()
+            for item in result_tree.get_children():
+                result_tree.delete(item)
+            for p in plan:
+                result_tree.insert(
+                    "", tk.END, iid=str(p["index"]),
+                    values=(Path(p["path"]).name, p["track_label"],
+                            Path(p["out_path"]).name if p["out_path"] else "-",
+                            p["reason"] or "待抽取"),
+                    tags=["bad"] if p["status"] == "invalid" else [])
+            status_var.set(f"开始抽取 {len(valid)} 条轨…")
+            win.update_idletasks()
+
+            def worker() -> None:
+                done = 0
+                failures: list[str] = []
+                for p in plan:
+                    if p["status"] != "ok":
+                        continue
+                    out = p["out_path"]
+                    try:
+                        Path(out).parent.mkdir(parents=True, exist_ok=True)
+                        cmd = build_track_extract_cmd(
+                            p["path"], out, p["track_index"], p["kind"], ffmpeg)
+                        rc, stderr = run_ffmpeg_step(cmd, cancel_event)
+                        if rc == 0 and Path(out).is_file():
+                            done += 1
+                            win.after(0, lambda p=p: result_tree.item(
+                                str(p["index"]), tags=["ok"]))
+                        else:
+                            failures.append(f"{Path(out).name}: {(stderr or '')[-200:]}")
+                            win.after(0, lambda p=p: result_tree.item(
+                                str(p["index"]), tags=["bad"]))
+                    except Exception as exc:  # noqa: BLE001
+                        failures.append(f"{Path(out).name}: {exc}")
+                        win.after(0, lambda p=p: result_tree.item(
+                            str(p["index"]), tags=["bad"]))
+                win.after(0, lambda: finish(done, failures))
+
+            def finish(done: int, failures: list[str]) -> None:
+                status_var.set(f"完成 {done} 条" + (f"，失败 {len(failures)} 条" if failures else ""))
+                self.append_log(f"音轨/字幕抽取：完成 {done} 条"
+                                + (f"，失败 {len(failures)} 条" if failures else ""))
+                if failures:
+                    messagebox.showerror("部分抽取失败", "\n".join(failures[:8]), parent=win)
+
+            threading.Thread(target=worker, daemon=True).start()
+
+        btn_row = ttk.Frame(body)
+        btn_row.pack(side=tk.BOTTOM, fill=tk.X, pady=(10, 0))
+        ttk.Button(btn_row, text="关闭", command=win.destroy, width=9).pack(side=tk.RIGHT)
+        ttk.Button(
+            btn_row, text="抽取轨", command=start_extract,
+            style="Accent.TButton", width=12,
+        ).pack(side=tk.RIGHT, padx=(0, 8))
+        result_tree.pack(fill=tk.BOTH, expand=True, pady=(10, 0))
+        src_tree.pack(fill=tk.X, pady=(6, 0))
+
+        def _on_close() -> None:
+            self.track_win = None
             win.destroy()
         win.protocol("WM_DELETE_WINDOW", _on_close)
 
