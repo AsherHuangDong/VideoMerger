@@ -775,6 +775,83 @@ def plan_segment_exports(
     return planned
 
 
+def plan_clip_exports(
+    entries: list[dict],
+    out_dir: str,
+    template: str = "",
+    duration_map: Optional[dict[str, float]] = None,
+    date_str: str = "",
+) -> list[dict]:
+    """多源 × 多区间片段裁剪规划（P3-1）：纯规划不落盘。
+
+    ``entries`` 逐项：``path`` 源路径、``intervals`` ``[(开始秒, 结束秒), ...]``、
+    ``custom`` 与区间一一对应的逐段自定义名（``None`` 走模板）。
+
+    命名：自定义名优先；否则按 ``template`` 占位符渲染——``{name}`` 源文件名、
+    ``{seg}`` 片内段号、``{index}`` 全局序号、``{date}`` 日期、``{suffix}`` 后缀。
+    返回逐项 dict：``index / path / seg / start / end / stem / out_path / status / reason``，
+    status ∈ ``ok / invalid / conflict``。
+    """
+    duration_map = duration_map or {}
+    out_dir_path = Path(out_dir)
+    planned: list[dict] = []
+    global_idx = 1
+    for entry in entries:
+        src = str(entry["path"])
+        src_path = Path(src)
+        total = float(duration_map.get(src, 0.0) or 0.0)
+        intervals = entry.get("intervals", [])
+        customs = entry.get("custom", [])
+        for seg, pair in enumerate(intervals, start=1):
+            item: dict[str, object] = {
+                "index": global_idx, "path": src, "seg": seg,
+                "start": 0.0, "end": 0.0, "stem": "", "out_path": "",
+                "status": "ok", "reason": "",
+            }
+            try:
+                start = float(pair[0] or 0.0)
+                end = float(pair[1] or 0.0)
+            except (TypeError, ValueError, IndexError):
+                item["status"], item["reason"] = "invalid", "区间不是有效数字"
+                planned.append(item)
+                global_idx += 1
+                continue
+            item["start"], item["end"] = start, end
+            if start < 0:
+                item["status"], item["reason"] = "invalid", "开始时间不能为负"
+            elif end <= start:
+                item["status"], item["reason"] = "invalid", "结束必须晚于开始"
+            elif total > 0 and end > total + 0.05:
+                item["status"], item["reason"] = "invalid", "区间超出片长"
+            else:
+                custom = customs[seg - 1] if seg - 1 < len(customs) else None
+                if custom and str(custom).strip():
+                    stem = str(custom).strip()
+                else:
+                    ctx = {
+                        "name": src_path.stem, "seg": f"{seg:02d}",
+                        "index": f"{global_idx:02d}",
+                        "date": date_str or time.strftime("%Y%m%d"), "suffix": "",
+                    }
+                    stem = render_name_template(template, ctx) or f"{src_path.stem}_part{seg:02d}"
+                stem = _ILLEGAL_NAME_CHARS.sub("", stem).strip(" _-.") or f"片段{global_idx:02d}"
+                item["stem"] = stem
+                item["out_path"] = str(out_dir_path / f"{stem}.mp4")
+            planned.append(item)
+            global_idx += 1
+
+    # 批内重名（忽略大小写）：所有撞名项一并标 conflict
+    stem_counts: dict[str, int] = {}
+    for item in planned:
+        if item["status"] == "ok":
+            key = str(item["stem"]).lower()
+            stem_counts[key] = stem_counts.get(key, 0) + 1
+    for item in planned:
+        if item["status"] == "ok" and stem_counts.get(str(item["stem"]).lower(), 0) > 1:
+            item["status"], item["reason"] = "conflict", "与其他片段重名"
+    return planned
+
+
 def plan_screenshot_exports(
     sources: list[str],
     out_dir: str,

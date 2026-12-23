@@ -13,8 +13,9 @@ sys.path.insert(0, r"D:\tools\VideoMerger")
 
 from merge_core import (  # noqa: E402
     build_remux_cmd, build_screenshot_cmd, build_track_extract_cmd,
-    plan_regularize_names, plan_remux_exports, plan_segment_exports,
-    plan_screenshot_exports, probe_track_streams, track_extract_extension,
+    plan_clip_exports, plan_regularize_names, plan_remux_exports,
+    plan_segment_exports, plan_screenshot_exports, probe_track_streams,
+    track_extract_extension,
 )
 from merger.utils import trims_to_csv, parse_trims_csv  # noqa: E402
 
@@ -86,6 +87,47 @@ check("越界原因", bad_segs[2]["reason"], "区间超出片长")
 
 prefix_segs = plan_segment_exports(src, [(1.0, 2.0)], str(out_dir), prefix="合集")
 check("自定义前缀命名", Path(prefix_segs[0]["out_path"]).name, "合集_part01.mp4")
+
+print()
+print("=== P3-1 多源多段片段裁剪规划 ===")
+clip_dir = WORK / "clips"
+clip_dir.mkdir()
+a = make("母片A.mp4")
+b = make("母片B.mp4")
+entries = [
+    {"path": a, "intervals": [(0.0, 8.0), (8.0, 20.0)], "custom": [None, None]},
+    {"path": b, "intervals": [(2.0, 12.0)], "custom": [None]},
+]
+plan = plan_clip_exports(entries, str(clip_dir), "{name}_{seg}",
+                         {a: 30.0, b: 20.0}, date_str="20260101")
+check("三段都有效", [x["status"] for x in plan], ["ok", "ok", "ok"])
+check("模板命名 {name}_{seg}", [x["stem"] for x in plan],
+      ["母片A_01", "母片A_02", "母片B_01"])
+check("全局序号占位符", [x["index"] for x in plan], [1, 2, 3])
+
+# 逐段自定义名优先于模板
+entries2 = [
+    {"path": a, "intervals": [(0.0, 8.0), (8.0, 20.0)], "custom": [None, "开场片头"]},
+]
+plan2 = plan_clip_exports(entries2, str(clip_dir), "{name}_{seg}", {a: 30.0})
+check("自定义名覆盖模板", [x["stem"] for x in plan2], ["母片A_01", "开场片头"])
+
+# 批内重名标 conflict
+entries3 = [
+    {"path": a, "intervals": [(0.0, 8.0), (10.0, 18.0)], "custom": ["同名", "同名"]},
+]
+plan3 = plan_clip_exports(entries3, str(clip_dir), "{name}_{seg}", {a: 30.0})
+check("重名逐项标 conflict", [x["status"] for x in plan3], ["conflict", "conflict"])
+
+# 无效区间
+entries4 = [{"path": a, "intervals": [(5.0, 5.0), (20.0, 40.0)], "custom": [None, None]}]
+plan4 = plan_clip_exports(entries4, str(clip_dir), "{name}_{seg}", {a: 30.0})
+check("无效区间标注", [x["status"] for x in plan4], ["invalid", "invalid"])
+
+# 序号模板
+entries5 = [{"path": b, "intervals": [(0.0, 5.0)], "custom": [None]}]
+plan5 = plan_clip_exports(entries5, str(clip_dir), "EP{index}", {b: 20.0})
+check("{index} 序号占位符", plan5[0]["stem"], "EP01")
 
 print()
 print("=== P2-1 截图抽取规划 ===")

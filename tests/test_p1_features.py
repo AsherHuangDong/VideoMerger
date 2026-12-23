@@ -80,14 +80,29 @@ check("无集号保持", statuses.count("keep"), 1)
 app.regularize_win.destroy()
 app.regularize_win = None
 
-# ---------------- P1-3 多段导出对话框 ----------------
+# ---------------- P3-1 片段裁剪对话框 ----------------
 print()
-print("=== P1-3 多段区间导出 ===")
+print("=== P3-1 片段裁剪 ===")
 app.open_segment_export()
 root.update_idletasks()
-check("导出窗口已创建", app.export_win is not None, True)
-# 至少一个区间输入行 + 结果表
-check("结果表已生成", find_tree(app.export_win) is not None, True)
+check("裁剪窗口已创建", app.export_win is not None, True)
+
+
+def _all_trees(w):
+    out = []
+
+    def walk(node):
+        for c in node.winfo_children():
+            if c.winfo_class() == "Treeview":
+                out.append(c)
+            walk(c)
+    walk(w)
+    return out
+
+
+clip_trees = _all_trees(app.export_win)
+check("源列表 + 清单表两张", len(clip_trees), 2)
+check("源列表载入 3 个素材", len(clip_trees[0].get_children()), 3)
 app.export_win.destroy()
 app.export_win = None
 

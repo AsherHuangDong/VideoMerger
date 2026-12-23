@@ -66,7 +66,7 @@ from merge_core import (
     normalize_timescales,
     parse_canvas_ratio,
     plan_regularize_names,
-    plan_segment_exports,
+    plan_clip_exports,
     plan_screenshot_exports,
     plan_remux_exports,
     probe_track_streams,
@@ -447,7 +447,7 @@ class VideoMergerApp:
         menubar.add_cascade(label="编辑(E)", menu=edit_menu)
         edit_menu.add_command(label="重命名选中项...", command=self.rename_selected)
         edit_menu.add_command(label="批量规整文件名...", command=self.open_regularize_names)
-        edit_menu.add_command(label="多段区间导出...", command=self.open_segment_export)
+        edit_menu.add_command(label="片段裁剪...", command=self.open_segment_export)
         edit_menu.add_command(label="封面/截图抽取...", command=self.open_screenshot_export)
         edit_menu.add_command(label="容器转封装...", command=self.open_remux_export)
         edit_menu.add_command(label="导出片段清单 CSV...", command=self.export_trim_csv)
@@ -639,7 +639,7 @@ class VideoMergerApp:
         self.context_menu.add_command(label="播放（默认播放器）", command=self.play_selected_videos)
         self.context_menu.add_command(label="设置裁剪区间…", command=self.trim_selected_video)
         self.context_menu.add_command(label="清除裁剪", command=self.clear_selected_trim)
-        self.context_menu.add_command(label="多段区间导出…", command=self.open_segment_export)
+        self.context_menu.add_command(label="片段裁剪…", command=self.open_segment_export)
         self.context_menu.add_command(label="封面/截图抽取…", command=self.open_screenshot_export)
         self.context_menu.add_command(label="容器转封装…", command=self.open_remux_export)
         self.context_menu.add_command(label="抽取音轨/字幕…", command=self.open_track_extract)
@@ -1990,11 +1990,11 @@ class VideoMergerApp:
             pass
         self.root.wait_window(win)
 
-    # ---------- P1-3：单文件多段区间批量导出 ----------
+    # ---------- P3-1：多源多段片段裁剪（模板命名 + 逐段微调，可回队列） ----------
     def open_segment_export(self) -> None:
-        """给同一个视频标记多个区间，逐段独立导出为 MP4，不进合并队列。"""
+        """一个或多个视频各裁多段；模板批量命名 + 清单逐段微调，可独立导出或加回队列。"""
         if getattr(self, "busy", False) or self.queue_running:
-            messagebox.showinfo("正在处理", "合并进行中，暂时不能导出片段。")
+            messagebox.showinfo("正在处理", "合并进行中，暂时不能裁剪片段。")
             return
         ffmpeg = find_binary("ffmpeg", self.ffmpeg_var.get().strip() or None)
         ffprobe = find_binary(
@@ -2003,48 +2003,39 @@ class VideoMergerApp:
             messagebox.showerror("找不到 FFmpeg", "请先在偏好设置里指定 ffmpeg.exe。")
             return
 
-        selected = sorted(int(i) - 1 for i in self.tree.selection())
-        default_src = ""
-        if selected and 0 <= selected[0] < len(self.paths):
-            default_src = self.paths[selected[0]]
-        elif self.paths:
-            default_src = self.paths[0]
+        src_paths = self._selected_paths() or list(self.paths)
+        if not src_paths:
+            messagebox.showinfo("没有素材", "请先在列表里添加要裁剪的视频。")
+            return
 
         win = tk.Toplevel(self.root)
         self.export_win = win
-        win.title("多段区间导出 · 视频无损合并")
+        win.title("片段裁剪 · 视频无损合并")
         win.transient(self.root)
-        win.geometry("700x540")
+        win.geometry("880x660")
         body = ttk.Frame(win, padding=(14, 12))
         body.pack(fill=tk.BOTH, expand=True)
-        ttk.Label(body, text="多段区间导出", style="Title.TLabel").pack(anchor=tk.W)
+        ttk.Label(body, text="片段裁剪", style="Title.TLabel").pack(anchor=tk.W)
         ttk.Label(
             body,
-            text="给同一个视频标记多个区间，逐段独立导出为 MP4；不影响合并队列与源文件。",
+            text="一个或多个视频各裁多段；先用模板批量命名，再在清单里逐段微调；可独立导出，也可加回队列。",
             style="Hint.TLabel",
         ).pack(anchor=tk.W, pady=(2, 8))
 
-        src_var = tk.StringVar(value=default_src)
         out_dir_var = tk.StringVar(value="")
         mode_var = tk.StringVar(value="exact")
+        template_var = tk.StringVar(value="{name}_{seg}")
+        add_back_var = tk.BooleanVar(value=False)
+        plan_items: list[dict] = []
+        overrides: dict[str, str] = {}
+        info_map: dict[str, MediaInfo] = {}
 
-        top = ttk.Frame(body)
-        top.pack(fill=tk.X)
-        ttk.Label(top, text="源视频：").pack(side=tk.LEFT)
-        ttk.Entry(top, textvariable=src_var).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=6)
+        def safe_stem(name: str) -> str:
+            return re.sub(r'[<>:"/\\|?*\x00-\x1f]', "", name).strip(" _-.") or "片段"
 
-        def pick_src() -> None:
-            path = filedialog.askopenfilename(
-                title="选择要截取的视频",
-                initialdir=str(Path(default_src).parent) if default_src else None,
-                filetypes=[("视频文件", "*.mp4 *.mkv *.mov *.avi *.ts *.flv *.webm"), ("所有文件", "*.*")],
-            )
-            if path:
-                src_var.set(path)
-        ttk.Button(top, text="浏览…", width=7, command=pick_src).pack(side=tk.LEFT)
-
+        # 输出目录
         dir_row = ttk.Frame(body)
-        dir_row.pack(fill=tk.X, pady=(6, 0))
+        dir_row.pack(fill=tk.X)
         ttk.Label(dir_row, text="输出目录：").pack(side=tk.LEFT)
         ttk.Entry(dir_row, textvariable=out_dir_var).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=6)
 
@@ -2054,83 +2045,223 @@ class VideoMergerApp:
                 out_dir_var.set(path)
         ttk.Button(dir_row, text="浏览…", width=7, command=pick_dir).pack(side=tk.LEFT)
 
-        # 区间行：每行 开始 / 结束 两个时间码输入框
-        rows_box = ttk.LabelFrame(body, text="导出区间", padding=(10, 8))
-        rows_box.pack(fill=tk.X, pady=(10, 0))
-        rows: list[dict[str, tk.StringVar]] = []
+        # 中部：左源列表，右区间编辑
+        mid = ttk.Frame(body)
+        mid.pack(fill=tk.BOTH, expand=True, pady=(10, 0))
+        left = ttk.LabelFrame(mid, text="源视频（选中后在右侧编辑区间）", padding=(8, 6))
+        left.pack(side=tk.LEFT, fill=tk.Y, padx=(0, 10))
+        src_tree = ttk.Treeview(left, columns=("name",), show="headings", height=10, selectmode="browse")
+        src_tree.heading("name", text="文件名")
+        src_tree.column("name", width=220)
+        src_tree.pack(fill=tk.Y)
+        for i, p in enumerate(src_paths):
+            src_tree.insert("", tk.END, iid=str(i), values=(Path(p).name,))
 
-        def add_row(start: str = "00:00:00:00", end: str = "") -> None:
-            row_frame = ttk.Frame(rows_box)
-            row_frame.pack(fill=tk.X, pady=3)
-            start_var = tk.StringVar(value=start)
-            end_var = tk.StringVar(value=end)
-            ttk.Label(row_frame, text=f"段 {len(rows) + 1}").pack(side=tk.LEFT, padx=(0, 8))
-            ttk.Entry(row_frame, textvariable=start_var, width=16).pack(side=tk.LEFT)
-            ttk.Label(row_frame, text="→").pack(side=tk.LEFT, padx=6)
-            ttk.Entry(row_frame, textvariable=end_var, width=16).pack(side=tk.LEFT)
-            ttk.Label(row_frame, text="结束留空 = 到结尾", style="Hint.TLabel").pack(side=tk.LEFT, padx=8)
-            rows.append({"frame": row_frame, "start": start_var, "end": end_var})
+        right = ttk.LabelFrame(mid, text="裁剪区间", padding=(8, 6))
+        right.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        editor = ttk.Frame(right)
+        editor.pack(fill=tk.BOTH, expand=True)
 
-        add_row()
-        ttk.Label(rows_box, text="格式：时:分:秒:帧，例如 00:01:53:03",
-                  style="Hint.TLabel").pack(anchor=tk.W, pady=(4, 0))
+        rows_by_src: dict[str, list[tuple[tk.StringVar, tk.StringVar]]] = {
+            p: [(tk.StringVar(value="00:00:00:00"), tk.StringVar(value=""))] for p in src_paths
+        }
+        current_src: list[str | None] = [None]
 
-        mode_box = ttk.Frame(body)
-        mode_box.pack(fill=tk.X, pady=(10, 0))
-        ttk.Radiobutton(mode_box, text="精确到帧（重编码）", variable=mode_var, value="exact").pack(side=tk.LEFT)
-        ttk.Radiobutton(mode_box, text="快速无损（对齐关键帧）", variable=mode_var, value="copy").pack(side=tk.LEFT, padx=(16, 0))
+        def clear_editor() -> None:
+            for child in editor.winfo_children():
+                child.destroy()
 
-        result_tree = ttk.Treeview(
-            body, columns=("seg", "output", "status"), show="headings", height=5)
+        def load_editor() -> None:
+            clear_editor()
+            src = current_src[0]
+            if src is None:
+                return
+            for idx, (sv, ev) in enumerate(rows_by_src[src], start=1):
+                row = ttk.Frame(editor)
+                row.pack(fill=tk.X, pady=3)
+                ttk.Label(row, text=f"段 {idx}", width=6).pack(side=tk.LEFT)
+                ttk.Entry(row, textvariable=sv, width=16).pack(side=tk.LEFT)
+                ttk.Label(row, text="→").pack(side=tk.LEFT, padx=6)
+                ttk.Entry(row, textvariable=ev, width=16).pack(side=tk.LEFT)
+                ttk.Button(row, text="移除", width=6,
+                           command=lambda i=idx - 1: remove_interval(i)).pack(side=tk.LEFT, padx=(8, 0))
+            ttk.Label(editor, text="结束留空 = 到结尾；格式 时:分:秒:帧",
+                      style="Hint.TLabel").pack(anchor=tk.W, pady=(4, 0))
+
+        def add_interval() -> None:
+            src = current_src[0]
+            if src is None:
+                return
+            rows_by_src[src].append((tk.StringVar(value="00:00:00:00"), tk.StringVar(value="")))
+            load_editor()
+
+        def remove_interval(i: int) -> None:
+            src = current_src[0]
+            if src is None or len(rows_by_src[src]) <= 1:
+                return
+            rows_by_src[src].pop(i)
+            load_editor()
+
+        def on_src_select(_evt=None) -> None:
+            sel = src_tree.selection()
+            if not sel:
+                return
+            current_src[0] = src_paths[int(sel[0])]
+            load_editor()
+
+        src_tree.bind("<<TreeviewSelect>>", on_src_select)
+        if src_paths:
+            src_tree.selection_set("0")
+            current_src[0] = src_paths[0]
+            load_editor()
+        ttk.Button(right, text="添加区间", command=add_interval).pack(anchor=tk.W, pady=(6, 0))
+
+        # 命名模板行
+        name_row = ttk.Frame(body)
+        name_row.pack(fill=tk.X, pady=(10, 0))
+        ttk.Label(name_row, text="命名模板：").pack(side=tk.LEFT)
+        ttk.Entry(name_row, textvariable=template_var, width=28).pack(side=tk.LEFT, padx=6)
+        ttk.Label(name_row, text="{name} 文件名 {seg} 段号 {index} 序号 {date} 日期",
+                  style="Hint.TLabel").pack(side=tk.LEFT, padx=8)
+
+        # 清单表
+        plan_tree = ttk.Treeview(
+            body, columns=("source", "interval", "stem", "status"), show="headings", height=7)
         for key, text, width, anchor in (
-            ("seg", "区间", 170, tk.W), ("output", "输出文件", 300, tk.W),
-            ("status", "状态", 110, tk.CENTER),
+            ("source", "源视频", 190, tk.W), ("interval", "区间", 170, tk.W),
+            ("stem", "输出文件名", 240, tk.W), ("status", "状态", 120, tk.CENTER),
         ):
-            result_tree.heading(key, text=text)
-            result_tree.column(key, width=width, anchor=anchor)
-        result_tree.tag_configure("bad", foreground="#C0453C")
-        result_tree.tag_configure("ok", foreground="#2C7A62")
+            plan_tree.heading(key, text=text)
+            plan_tree.column(key, width=width, anchor=anchor)
+        plan_tree.tag_configure("bad", foreground="#C0453C")
+        plan_tree.tag_configure("warn", foreground="#B98A2E")
+        plan_tree.tag_configure("ok", foreground="#2C7A62")
+
+        rename_row = ttk.Frame(body)
+        rename_row.pack(fill=tk.X, pady=(6, 0))
+        ttk.Label(rename_row, text="改名：").pack(side=tk.LEFT)
+        rename_var = tk.StringVar()
+        ttk.Entry(rename_row, textvariable=rename_var, width=30).pack(side=tk.LEFT, padx=6)
+        ttk.Button(rename_row, text="应用到选中行", command=lambda: apply_rename()).pack(side=tk.LEFT, padx=6)
+
+        opt_row = ttk.Frame(body)
+        opt_row.pack(fill=tk.X, pady=(8, 0))
+        ttk.Radiobutton(opt_row, text="精确到帧（重编码）", variable=mode_var, value="exact").pack(side=tk.LEFT)
+        ttk.Radiobutton(opt_row, text="快速无损（对齐关键帧）", variable=mode_var, value="copy").pack(side=tk.LEFT, padx=(16, 0))
+        ttk.Checkbutton(opt_row, text="导出后把片段加回队列", variable=add_back_var).pack(side=tk.RIGHT)
 
         status_var = tk.StringVar(value="")
         ttk.Label(body, textvariable=status_var, style="Hint.TLabel").pack(anchor=tk.W, pady=(8, 0))
 
-        def collect_plan() -> tuple[list[dict], MediaInfo, float]:
-            src = src_var.get().strip().strip('"')
-            if not src or not Path(src).is_file():
-                raise ValueError("请选择有效的源视频。")
-            info = self._replace_info(src, ffprobe)
-            if info is None:
-                raise ValueError(f"读不出视频信息：{Path(src).name}")
-            total = info.video_duration or info.duration or 0.0
-            if total <= 0:
-                raise ValueError("源视频读不到有效时长。")
-            fps = info.time_fps
-            out_dir = out_dir_var.get().strip() or str(Path(src).parent)
-            pairs: list[tuple[float, float]] = []
-            for row in rows:
-                start = parse_timecode(row["start"].get(), fps)
-                end_text = row["end"].get().strip()
-                end = parse_timecode(end_text, fps) if end_text else total
-                if start is None or end is None:
-                    raise ValueError("时间格式不对，请按 时:分:秒:帧 填写。")
-                pairs.append((start, end))
-            plan = plan_segment_exports(
-                src, pairs, out_dir, prefix=Path(src).stem, duration=total)
-            return plan, info, total
+        def ensure_info(src: str) -> MediaInfo | None:
+            if src not in info_map:
+                info_map[src] = self._replace_info(src, ffprobe)
+            return info_map[src]
+
+        def build_plan() -> list[dict]:
+            entries: list[dict] = []
+            duration_map: dict[str, float] = {}
+            for src in src_paths:
+                info = ensure_info(src)
+                if info is None:
+                    raise ValueError(f"读不出视频信息：{Path(src).name}")
+                total = info.video_duration or info.duration or 0.0
+                duration_map[src] = total
+                fps = info.time_fps
+                intervals: list[tuple[float, float]] = []
+                for sv, ev in rows_by_src[src]:
+                    start = parse_timecode(sv.get(), fps)
+                    end_text = ev.get().strip()
+                    end = parse_timecode(end_text, fps) if end_text else total
+                    if start is None or end is None:
+                        raise ValueError(f"时间格式不对：{Path(src).name}")
+                    intervals.append((start, end))
+                customs = [overrides.get(f"{src}::{seg}")
+                           for seg in range(1, len(intervals) + 1)]
+                entries.append({"path": src, "intervals": intervals, "custom": customs})
+            out_dir = out_dir_var.get().strip() or str(Path(src_paths[0]).parent)
+            return plan_clip_exports(entries, out_dir, template_var.get().strip(), duration_map)
+
+        def render_plan() -> None:
+            for item in plan_tree.get_children():
+                plan_tree.delete(item)
+            for it in plan_items:
+                info = info_map.get(it["path"])
+                fps = info.time_fps if info else 25.0
+                tag = {"ok": "ok", "invalid": "bad", "conflict": "warn"}[it["status"]]
+                plan_tree.insert(
+                    "", tk.END, iid=str(it["index"]),
+                    values=(Path(it["path"]).name,
+                            f"{format_timecode(it['start'], fps)} - "
+                            f"{format_timecode(it['end'], fps)}",
+                            f"{it['stem']}.mp4", it["reason"] or "待导出"),
+                    tags=[tag])
+
+        def generate() -> None:
+            try:
+                items = build_plan()
+            except ValueError as exc:
+                messagebox.showerror("片段裁剪", str(exc), parent=win)
+                return
+            plan_items.clear()
+            plan_items.extend(items)
+            render_plan()
+            valid = [x for x in items if x["status"] == "ok"]
+            status_var.set(f"共 {len(items)} 段，有效 {len(valid)} 段。")
+
+        def on_plan_select(_evt=None) -> None:
+            sel = plan_tree.selection()
+            if not sel:
+                return
+            it = next((x for x in plan_items if str(x["index"]) == sel[0]), None)
+            if it is not None:
+                rename_var.set(it["stem"])
+
+        plan_tree.bind("<<TreeviewSelect>>", on_plan_select)
+
+        def apply_rename() -> None:
+            sel = plan_tree.selection()
+            if not sel:
+                messagebox.showinfo("未选中", "请先在清单里选中要改名的片段。", parent=win)
+                return
+            it = next((x for x in plan_items if str(x["index"]) == sel[0]), None)
+            if it is None:
+                return
+            name = rename_var.get().strip()
+            key = f"{it['path']}::{it['seg']}"
+            if not name:
+                overrides.pop(key, None)
+                # 回退到模板名：重算该项
+                generate()
+                return
+            stem = safe_stem(name)
+            overrides[key] = stem
+            it["stem"] = stem
+            it["out_path"] = str(Path(it["out_path"]).parent / f"{stem}.mp4")
+            it["status"], it["reason"] = "ok", ""
+            render_plan()
+            plan_tree.selection_set(str(it["index"]))
+
+        def reapply_template() -> None:
+            overrides.clear()
+            rename_var.set("")
+            generate()
 
         def start_export() -> None:
-            try:
-                plan, info, total = collect_plan()
-            except ValueError as exc:
-                messagebox.showerror("多段导出", str(exc), parent=win)
+            if not plan_items:
+                messagebox.showwarning("先生成清单", "请先点击「生成清单」。", parent=win)
                 return
-            valid = [p for p in plan if p["status"] == "ok"]
+            valid = [x for x in plan_items if x["status"] == "ok"]
             if not valid:
-                messagebox.showwarning("没有有效区间", "请先填好至少一个有效的导出区间。", parent=win)
+                messagebox.showwarning("没有有效区间", "请先填好至少一个有效的裁剪区间。", parent=win)
                 return
-            if any(Path(p["out_path"]).exists() for p in valid):
-                if not messagebox.askyesno(
-                    "覆盖文件", "部分输出文件已存在，是否覆盖？", parent=win):
+            if any(Path(x["out_path"]).exists() for x in valid):
+                if not messagebox.askyesno("覆盖文件", "部分输出文件已存在，是否覆盖？", parent=win):
+                    return
+
+            for src in src_paths:
+                if ensure_info(src) is None:
+                    messagebox.showerror("片段裁剪", f"读不出视频信息：{Path(src).name}", parent=win)
                     return
 
             crf_text = self.crf_var.get().split("（", 1)[0]
@@ -2140,75 +2271,81 @@ class VideoMergerApp:
                 crf = 16
             preset = self.preset_var.get()
             use_nvenc = crf != 0 and has_nvenc(ffmpeg)
-            base_spec = select_base_spec([info])
-            src = src_var.get().strip().strip('"')
             cancel_event = threading.Event()
-
-            for item in result_tree.get_children():
-                result_tree.delete(item)
-            for p in plan:
-                result_tree.insert(
-                    "", tk.END, iid=str(p["index"]),
-                    values=(f"{format_timecode(p['start'], info.time_fps)} - "
-                            f"{format_timecode(p['end'], info.time_fps)}",
-                            Path(p["out_path"]).name, p["reason"] or "待导出"),
-                    tags=["bad"] if p["status"] == "invalid" else [])
             status_var.set(f"开始导出 {len(valid)} 段…")
             win.update_idletasks()
 
             def worker() -> None:
                 done = 0
                 failures: list[str] = []
-                for p in plan:
-                    if p["status"] != "ok":
+                produced: list[str] = []
+                for it in plan_items:
+                    if it["status"] != "ok":
                         continue
-                    start, end, out = p["start"], p["end"], p["out_path"]
+                    info = info_map[it["path"]]
+                    base_spec = select_base_spec([info])
+                    out = it["out_path"]
                     try:
                         Path(out).parent.mkdir(parents=True, exist_ok=True)
                         if mode_var.get() == "copy":
                             cmd = build_copy_trim_cmd(
-                                src, out, start, end, ffmpeg,
-                                to_end=end >= total - 0.05,
+                                it["path"], out, it["start"], it["end"], ffmpeg,
+                                to_end=it["end"] >= (info.video_duration or info.duration or 0.0) - 0.05,
                                 has_audio=bool(info.audio_codec))
                         else:
                             cmd = build_single_reencode_cmd(
-                                src, out, ffmpeg, base_spec, crf=crf, preset=preset,
+                                it["path"], out, ffmpeg, base_spec, crf=crf, preset=preset,
                                 use_nvenc=use_nvenc, src_fps=info.time_fps,
-                                scale_mode="plain", trim_start=start,
-                                trim_duration=end - start, has_audio=bool(info.audio_codec))
+                                scale_mode="plain", trim_start=it["start"],
+                                trim_duration=it["end"] - it["start"],
+                                has_audio=bool(info.audio_codec))
                         rc, stderr = run_ffmpeg_step(cmd, cancel_event)
                         if rc == 0 and Path(out).is_file():
                             done += 1
-                            win.after(0, lambda p=p: result_tree.item(
-                                str(p["index"]), tags=["ok"]))
+                            produced.append(out)
+                            win.after(0, lambda it=it: plan_tree.item(
+                                str(it["index"]), tags=["ok"]))
                         else:
                             failures.append(f"{Path(out).name}: {(stderr or '')[-200:]}")
-                            win.after(0, lambda p=p: result_tree.item(
-                                str(p["index"]), tags=["bad"]))
+                            win.after(0, lambda it=it: plan_tree.item(
+                                str(it["index"]), tags=["bad"]))
                     except Exception as exc:  # noqa: BLE001
                         failures.append(f"{Path(out).name}: {exc}")
-                        win.after(0, lambda p=p: result_tree.item(
-                            str(p["index"]), tags=["bad"]))
-                win.after(0, lambda: finish(done, failures))
+                        win.after(0, lambda it=it: plan_tree.item(
+                            str(it["index"]), tags=["bad"]))
+                win.after(0, lambda: finish(done, failures, produced))
 
-            def finish(done: int, failures: list[str]) -> None:
+            def finish(done: int, failures: list[str], produced: list[str]) -> None:
                 status_var.set(f"完成 {done} 段" + (f"，失败 {len(failures)} 段" if failures else ""))
-                self.append_log(f"多段导出：完成 {done} 段"
+                self.append_log(f"片段裁剪：完成 {done} 段"
                                 + (f"，失败 {len(failures)} 段" if failures else ""))
+                if add_back_var.get() and produced:
+                    already = self._queue_path_set()
+                    added = 0
+                    for p in produced:
+                        if self._norm_path(p) not in already:
+                            self.paths.append(p)
+                            added += 1
+                    if added:
+                        self._sort_paths_by_name()
+                        self.refresh_list()
+                        self.start_probe()
+                        self.append_log(f"已把 {added} 个片段加回合并队列。")
                 if failures:
-                    messagebox.showerror("部分片段导出失败", "\n".join(failures[:8]), parent=win)
+                    messagebox.showerror("部分片段裁剪失败", "\n".join(failures[:8]), parent=win)
 
             threading.Thread(target=worker, daemon=True).start()
 
         btn_row = ttk.Frame(body)
         btn_row.pack(side=tk.BOTTOM, fill=tk.X, pady=(10, 0))
-        ttk.Button(btn_row, text="添加区间", command=lambda: add_row()).pack(side=tk.LEFT)
+        ttk.Button(btn_row, text="生成清单", command=generate).pack(side=tk.LEFT)
+        ttk.Button(btn_row, text="套用模板", command=reapply_template).pack(side=tk.LEFT, padx=(8, 0))
         ttk.Button(btn_row, text="取消", command=win.destroy, width=9).pack(side=tk.RIGHT)
         ttk.Button(
             btn_row, text="导出片段", command=start_export,
             style="Accent.TButton", width=12,
         ).pack(side=tk.RIGHT, padx=(0, 8))
-        result_tree.pack(fill=tk.BOTH, expand=True, pady=(10, 0))
+        plan_tree.pack(fill=tk.BOTH, expand=True, pady=(10, 0))
 
         def _on_close() -> None:
             self.export_win = None
