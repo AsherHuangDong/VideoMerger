@@ -2023,7 +2023,7 @@ class VideoMergerApp:
         ).pack(anchor=tk.W, pady=(2, 8))
 
         out_dir_var = tk.StringVar(value="")
-        mode_var = tk.StringVar(value="exact")
+        mode_var = tk.StringVar(value="copy")
         template_var = tk.StringVar(value="{name}_{seg}")
         add_back_var = tk.BooleanVar(value=False)
         plan_items: list[dict] = []
@@ -2085,7 +2085,7 @@ class VideoMergerApp:
                 ttk.Entry(row, textvariable=ev, width=16).pack(side=tk.LEFT)
                 ttk.Button(row, text="移除", width=6,
                            command=lambda i=idx - 1: remove_interval(i)).pack(side=tk.LEFT, padx=(8, 0))
-            ttk.Label(editor, text="结束留空 = 到结尾；格式 时:分:秒:帧",
+            ttk.Label(editor, text="开始留空 = 从开头；结束留空 = 到结尾；格式 时:分:秒:帧",
                       style="Hint.TLabel").pack(anchor=tk.W, pady=(4, 0))
 
         def add_interval() -> None:
@@ -2170,7 +2170,8 @@ class VideoMergerApp:
                 fps = info.time_fps
                 intervals: list[tuple[float, float]] = []
                 for sv, ev in rows_by_src[src]:
-                    start = parse_timecode(sv.get(), fps)
+                    start_text = sv.get().strip()
+                    start = parse_timecode(start_text, fps) if start_text else 0.0
                     end_text = ev.get().strip()
                     end = parse_timecode(end_text, fps) if end_text else total
                     if start is None or end is None:
@@ -2296,7 +2297,7 @@ class VideoMergerApp:
                         else:
                             cmd = build_single_reencode_cmd(
                                 it["path"], out, ffmpeg, base_spec, crf=crf, preset=preset,
-                                use_nvenc=use_nvenc, src_fps=info.time_fps,
+                                use_nvenc=use_nvenc, src_fps=info.time_fps or info.fps,
                                 scale_mode="plain", trim_start=it["start"],
                                 trim_duration=it["end"] - it["start"],
                                 has_audio=bool(info.audio_codec),
