@@ -11,9 +11,11 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from collections import deque
 from dataclasses import replace
 from pathlib import Path
 from tkinter import filedialog, messagebox, scrolledtext, simpledialog, ttk
@@ -34,7 +36,9 @@ from merge_core import (
     audio_params_match,
     build_chapter_list,
     build_copy_cmd,
+    build_copy_trim_cmd,
     build_lossless_cmd,
+    build_single_reencode_cmd,
     build_series_name,
     build_series_parts,
     can_stream_copy,
@@ -58,11 +62,14 @@ from merge_core import (
     needs_reencode,
     normalize_timescales,
     parse_canvas_ratio,
+    plan_regularize_names,
+    plan_segment_exports,
     prepare_selective,
     probe,
     probe_chapters,
     read_log_tail,
     render_name_template,
+    run_ffmpeg_step,
     run_merge,
     scan_folder_videos,
     scan_name_candidates,
@@ -102,6 +109,31 @@ NAME_TEMPLATE_CHOICES: list[tuple[str, str]] = [
     ("日期前缀", "合并_{date}"),
 ]
 
+# 任务状态语义色（设计 token：完成=ok 绿、失败/异常=bad 红、执行中=accent 青、其余=idle 灰）。
+# Treeview 标签只能整行着色，这里用分组标签把同色系状态归到一处。
+STATUS_TAG_COLORS = {
+    "st_ok": "#2C7A62",
+    "st_bad": "#C0453C",
+    "st_run": "#176C6B",
+    "st_idle": "#6B7D7C",
+}
+STATUS_TAG_BY_STATUS: dict[str, str] = {
+    "完成": "st_ok",
+    "完成·自检异常": "st_bad",
+    "失败": "st_bad",
+    "已中断": "st_bad",
+    "执行中": "st_run",
+    "取消中": "st_run",
+    "排队中": "st_idle",
+    "暂停中": "st_idle",
+    "已暂停": "st_idle",
+    "已取消": "st_idle",
+}
+
+
+def _status_tag(status: str) -> str:
+    return STATUS_TAG_BY_STATUS.get(status, "st_idle")
+
 if os.name == "nt":
     try:
         ctypes.windll.shcore.SetProcessDpiAwareness(1)
@@ -127,6 +159,14 @@ class VideoMergerApp:
         self.probe_running = False  # 有一轮体检正在跑
         # 本轮体检覆盖、但还没出结果的素材：这些文件没体检完就不允许合并
         self.probe_pending: set[str] = set()
+        # P1-1 缩略图：懒加载抽帧，单 worker 串行；关闭时清空队列与图片引用
+        self.thumbs_enabled = tk.BooleanVar(value=False)
+        self._thumbs: dict[str, "tk.PhotoImage"] = {}
+        self._thumb_pending: set[str] = set()
+        self._thumb_queue: deque[str] = deque()
+        self._thumb_lock = threading.Lock()
+        self._thumb_dir: str = ""
+        self._thumb_worker_started = False
         self._deferred_action = ""  # 体检完成后自动续跑的操作名
         self._refresh_pending = False  # 列表刷新节流：探测期间合并重绘
         # 列表当前渲染出来的行序：用来判断刷新时能不能只改单元格（保住选中状态）
@@ -186,7 +226,7 @@ class VideoMergerApp:
         if "clam" in style.theme_names():
             style.theme_use("clam")
         style.configure("Title.TLabel", font=("Microsoft YaHei UI", 15, "bold"))
-        style.configure("Hint.TLabel", foreground="#666666")
+        style.configure("Hint.TLabel", foreground="#6b7d7c")
         style.configure("Summary.TLabel", font=("Microsoft YaHei UI", 11, "bold"))
 
         self.ffmpeg_var = tk.StringVar(value=self.config.get("ffmpeg") or find_binary("ffmpeg") or "")
@@ -277,25 +317,27 @@ class VideoMergerApp:
         if "clam" in s.theme_names():
             s.theme_use("clam")
         if dark:
-            bg, fg = "#1f1f1f", "#d8d8d8"
-            field, sel = "#2b2b2b", "#094771"
-            hint, accent = "#9a9a9a", "#2f6fed"
-            tree_bg, tree_alt = "#252526", "#2a2a2b"
-            border = "#3a3a3a"
+            # 深色：沿用中性底，主色换成与浅色一致的青绿系（设计 token）
+            bg, fg = "#17211f", "#dce6e4"
+            field, sel = "#22302e", "#263d3c"
+            hint, accent = "#93a6a4", "#35a3a1"
+            tree_bg, tree_alt = "#1e2a28", "#233230"
+            border = "#384846"
             # 选中态：深色背景配亮字
-            sel_bg, sel_fg = "#1f6fb2", "#ffffff"
-            hover = "#2a2a2a"
-            self._band_fill, self._band_edge = "#26344d", "#4f9cf0"
+            sel_bg, sel_fg = "#2f5552", "#ffffff"
+            hover = "#2a3a38"
+            self._band_fill, self._band_edge = "#263d3c", "#35a3a1"
         else:
-            bg, fg = "#f5f5f5", "#1a1a1a"
-            field, sel = "#ffffff", "#cce4ff"
-            hint, accent = "#6b6b6b", "#2f6fed"
-            tree_bg, tree_alt = "#ffffff", "#f7f9fc"
-            border = "#c8c8c8"
-            # 选中态：clam 主题默认白字配浅蓝底会看不清，这里显式改为深底深字
-            sel_bg, sel_fg = "#b8d8f8", "#0d2b45"
-            hover = "#e8eef6"
-            self._band_fill, self._band_edge = "#dcecff", "#2f6fed"
+            # 设计 token：冷纸底 + 白面板 + 青绿主色（见 design/console/index.html :root）
+            bg, fg = "#e9eeed", "#0f2322"
+            field, sel = "#ffffff", "#e2efee"
+            hint, accent = "#6b7d7c", "#176C6B"
+            tree_bg, tree_alt = "#ffffff", "#f1f5f4"
+            border = "#d6e0de"
+            # 选中态：青绿浅底 + 深青字，避免白底深字不可读
+            sel_bg, sel_fg = "#e2efee", "#135C5B"
+            hover = "#f1f5f4"
+            self._band_fill, self._band_edge = "#e2efee", "#176C6B"
         self.root.configure(bg=bg)
         s.configure(".", background=bg, foreground=fg, fieldbackground=field,
                     troughcolor=field, bordercolor=border, insertcolor=fg)
@@ -309,7 +351,7 @@ class VideoMergerApp:
         s.configure("TButton", background=field, foreground=fg, bordercolor=border)
         s.map("TButton", background=[("active", hover), ("disabled", field)])
         s.configure("Accent.TButton", foreground="#ffffff", background=accent)
-        s.map("Accent.TButton", background=[("active", "#2258c8"), ("disabled", "#b9c6db")])
+        s.map("Accent.TButton", background=[("active", "#135C5B"), ("disabled", "#bcd6d5")])
         s.configure("TEntry", fieldbackground=field, foreground=fg, bordercolor=border)
         s.configure("TCombobox", fieldbackground=field, foreground=fg, bordercolor=border)
         s.configure("TCheckbutton", background=bg, foreground=fg)
@@ -395,6 +437,8 @@ class VideoMergerApp:
         edit_menu = tk.Menu(menubar, tearoff=0)
         menubar.add_cascade(label="编辑(E)", menu=edit_menu)
         edit_menu.add_command(label="重命名选中项...", command=self.rename_selected)
+        edit_menu.add_command(label="批量规整文件名...", command=self.open_regularize_names)
+        edit_menu.add_command(label="多段区间导出...", command=self.open_segment_export)
         edit_menu.add_separator()
         edit_menu.add_command(label="↑ 上移", command=lambda: self.move_selected(-1))
         edit_menu.add_command(label="↓ 下移", command=lambda: self.move_selected(1))
@@ -446,6 +490,13 @@ class VideoMergerApp:
         self.sort_name_btn.pack(side=tk.LEFT)
         self.sort_time_btn = ttk.Button(bar1, text="按时间排序（新→旧）", command=self.sort_by_mtime)
         self.sort_time_btn.pack(side=tk.LEFT, padx=6)
+        self.regularize_btn = ttk.Button(bar1, text="规整命名", command=self.open_regularize_names, width=9)
+        self.regularize_btn.pack(side=tk.LEFT, padx=6)
+        self.thumbs_cb = ttk.Checkbutton(
+            bar1, text="缩略图", variable=self.thumbs_enabled,
+            command=self.toggle_thumbs,
+        )
+        self.thumbs_cb.pack(side=tk.LEFT, padx=(8, 0))
         ttk.Separator(bar1, orient=tk.VERTICAL).pack(side=tk.LEFT, fill=tk.Y, padx=6)
         self.recheck_btn = ttk.Button(bar1, text="重新体检", command=lambda: self.start_probe(force=True), width=9)
         self.recheck_btn.pack(side=tk.LEFT)
@@ -543,11 +594,12 @@ class VideoMergerApp:
         self.tree_frame = tree_frame  # 行内改名时把输入框叠在这里（Treeview 本身不是容器）
         self.tree = ttk.Treeview(
             tree_frame,
-            columns=("index", "name", "duration", "size", "filesize", "codec"),
+            columns=("thumb", "index", "name", "duration", "size", "filesize", "codec"),
             show="headings", selectmode="extended", height=14,
         )
         # 列宽合计刻意留出余量，避免窄窗口下常驻横向滚动条；文件名列伸缩吸收富余宽度。
         for key, text, width in (
+            ("thumb", "", 84),
             ("index", "#", 36),
             ("name", "文件名", 210),
             ("duration", "时长", 68),
@@ -569,6 +621,7 @@ class VideoMergerApp:
         self.context_menu.add_command(label="播放（默认播放器）", command=self.play_selected_videos)
         self.context_menu.add_command(label="设置裁剪区间…", command=self.trim_selected_video)
         self.context_menu.add_command(label="清除裁剪", command=self.clear_selected_trim)
+        self.context_menu.add_command(label="多段区间导出…", command=self.open_segment_export)
         self.context_menu.add_separator()
         self.context_menu.add_command(label="复制文件名", command=self.copy_selected_names)
         self.context_menu.add_separator()
@@ -633,6 +686,8 @@ class VideoMergerApp:
         ):
             self.task_tree.heading(key, text=text)
             self.task_tree.column(key, width=width, anchor=tk.W if key == "name" else tk.CENTER)
+        for tag, color in STATUS_TAG_COLORS.items():
+            self.task_tree.tag_configure(tag, foreground=color)
         self.task_tree.grid(row=0, column=0, sticky="nsew")
         # 双击任务 → 直接播放合并结果
         self.task_tree.bind("<Double-1>", self.on_task_double_click)
@@ -1841,6 +1896,231 @@ class VideoMergerApp:
             pass
         self.root.wait_window(win)
 
+    # ---------- P1-3：单文件多段区间批量导出 ----------
+    def open_segment_export(self) -> None:
+        """给同一个视频标记多个区间，逐段独立导出为 MP4，不进合并队列。"""
+        if getattr(self, "busy", False) or self.queue_running:
+            messagebox.showinfo("正在处理", "合并进行中，暂时不能导出片段。")
+            return
+        ffmpeg = find_binary("ffmpeg", self.ffmpeg_var.get().strip() or None)
+        ffprobe = find_binary(
+            "ffprobe", str(Path(ffmpeg).with_name("ffprobe.exe")) if ffmpeg else None)
+        if not ffmpeg or not ffprobe:
+            messagebox.showerror("找不到 FFmpeg", "请先在偏好设置里指定 ffmpeg.exe。")
+            return
+
+        selected = sorted(int(i) - 1 for i in self.tree.selection())
+        default_src = ""
+        if selected and 0 <= selected[0] < len(self.paths):
+            default_src = self.paths[selected[0]]
+        elif self.paths:
+            default_src = self.paths[0]
+
+        win = tk.Toplevel(self.root)
+        self.export_win = win
+        win.title("多段区间导出 · 视频无损合并")
+        win.transient(self.root)
+        win.geometry("700x540")
+        body = ttk.Frame(win, padding=(14, 12))
+        body.pack(fill=tk.BOTH, expand=True)
+        ttk.Label(body, text="多段区间导出", style="Title.TLabel").pack(anchor=tk.W)
+        ttk.Label(
+            body,
+            text="给同一个视频标记多个区间，逐段独立导出为 MP4；不影响合并队列与源文件。",
+            style="Hint.TLabel",
+        ).pack(anchor=tk.W, pady=(2, 8))
+
+        src_var = tk.StringVar(value=default_src)
+        out_dir_var = tk.StringVar(value="")
+        mode_var = tk.StringVar(value="exact")
+
+        top = ttk.Frame(body)
+        top.pack(fill=tk.X)
+        ttk.Label(top, text="源视频：").pack(side=tk.LEFT)
+        ttk.Entry(top, textvariable=src_var).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=6)
+
+        def pick_src() -> None:
+            path = filedialog.askopenfilename(
+                title="选择要截取的视频",
+                initialdir=str(Path(default_src).parent) if default_src else None,
+                filetypes=[("视频文件", "*.mp4 *.mkv *.mov *.avi *.ts *.flv *.webm"), ("所有文件", "*.*")],
+            )
+            if path:
+                src_var.set(path)
+        ttk.Button(top, text="浏览…", width=7, command=pick_src).pack(side=tk.LEFT)
+
+        dir_row = ttk.Frame(body)
+        dir_row.pack(fill=tk.X, pady=(6, 0))
+        ttk.Label(dir_row, text="输出目录：").pack(side=tk.LEFT)
+        ttk.Entry(dir_row, textvariable=out_dir_var).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=6)
+
+        def pick_dir() -> None:
+            path = filedialog.askdirectory(title="片段导出到哪个文件夹")
+            if path:
+                out_dir_var.set(path)
+        ttk.Button(dir_row, text="浏览…", width=7, command=pick_dir).pack(side=tk.LEFT)
+
+        # 区间行：每行 开始 / 结束 两个时间码输入框
+        rows_box = ttk.LabelFrame(body, text="导出区间", padding=(10, 8))
+        rows_box.pack(fill=tk.X, pady=(10, 0))
+        rows: list[dict[str, tk.StringVar]] = []
+
+        def add_row(start: str = "00:00:00:00", end: str = "") -> None:
+            row_frame = ttk.Frame(rows_box)
+            row_frame.pack(fill=tk.X, pady=3)
+            start_var = tk.StringVar(value=start)
+            end_var = tk.StringVar(value=end)
+            ttk.Label(row_frame, text=f"段 {len(rows) + 1}").pack(side=tk.LEFT, padx=(0, 8))
+            ttk.Entry(row_frame, textvariable=start_var, width=16).pack(side=tk.LEFT)
+            ttk.Label(row_frame, text="→").pack(side=tk.LEFT, padx=6)
+            ttk.Entry(row_frame, textvariable=end_var, width=16).pack(side=tk.LEFT)
+            ttk.Label(row_frame, text="结束留空 = 到结尾", style="Hint.TLabel").pack(side=tk.LEFT, padx=8)
+            rows.append({"frame": row_frame, "start": start_var, "end": end_var})
+
+        add_row()
+        ttk.Label(rows_box, text="格式：时:分:秒:帧，例如 00:01:53:03",
+                  style="Hint.TLabel").pack(anchor=tk.W, pady=(4, 0))
+
+        mode_box = ttk.Frame(body)
+        mode_box.pack(fill=tk.X, pady=(10, 0))
+        ttk.Radiobutton(mode_box, text="精确到帧（重编码）", variable=mode_var, value="exact").pack(side=tk.LEFT)
+        ttk.Radiobutton(mode_box, text="快速无损（对齐关键帧）", variable=mode_var, value="copy").pack(side=tk.LEFT, padx=(16, 0))
+
+        result_tree = ttk.Treeview(
+            body, columns=("seg", "output", "status"), show="headings", height=5)
+        for key, text, width, anchor in (
+            ("seg", "区间", 170, tk.W), ("output", "输出文件", 300, tk.W),
+            ("status", "状态", 110, tk.CENTER),
+        ):
+            result_tree.heading(key, text=text)
+            result_tree.column(key, width=width, anchor=anchor)
+        result_tree.tag_configure("bad", foreground="#C0453C")
+        result_tree.tag_configure("ok", foreground="#2C7A62")
+
+        status_var = tk.StringVar(value="")
+        ttk.Label(body, textvariable=status_var, style="Hint.TLabel").pack(anchor=tk.W, pady=(8, 0))
+
+        def collect_plan() -> tuple[list[dict], MediaInfo, float]:
+            src = src_var.get().strip().strip('"')
+            if not src or not Path(src).is_file():
+                raise ValueError("请选择有效的源视频。")
+            info = self._replace_info(src, ffprobe)
+            if info is None:
+                raise ValueError(f"读不出视频信息：{Path(src).name}")
+            total = info.video_duration or info.duration or 0.0
+            if total <= 0:
+                raise ValueError("源视频读不到有效时长。")
+            fps = info.time_fps
+            out_dir = out_dir_var.get().strip() or str(Path(src).parent)
+            pairs: list[tuple[float, float]] = []
+            for row in rows:
+                start = parse_timecode(row["start"].get(), fps)
+                end_text = row["end"].get().strip()
+                end = parse_timecode(end_text, fps) if end_text else total
+                if start is None or end is None:
+                    raise ValueError("时间格式不对，请按 时:分:秒:帧 填写。")
+                pairs.append((start, end))
+            plan = plan_segment_exports(
+                src, pairs, out_dir, prefix=Path(src).stem, duration=total)
+            return plan, info, total
+
+        def start_export() -> None:
+            try:
+                plan, info, total = collect_plan()
+            except ValueError as exc:
+                messagebox.showerror("多段导出", str(exc), parent=win)
+                return
+            valid = [p for p in plan if p["status"] == "ok"]
+            if not valid:
+                messagebox.showwarning("没有有效区间", "请先填好至少一个有效的导出区间。", parent=win)
+                return
+            if any(Path(p["out_path"]).exists() for p in valid):
+                if not messagebox.askyesno(
+                    "覆盖文件", "部分输出文件已存在，是否覆盖？", parent=win):
+                    return
+
+            crf_text = self.crf_var.get().split("（", 1)[0]
+            try:
+                crf = int(crf_text)
+            except ValueError:
+                crf = 16
+            preset = self.preset_var.get()
+            use_nvenc = crf != 0 and has_nvenc(ffmpeg)
+            base_spec = select_base_spec([info])
+            src = src_var.get().strip().strip('"')
+            cancel_event = threading.Event()
+
+            for item in result_tree.get_children():
+                result_tree.delete(item)
+            for p in plan:
+                result_tree.insert(
+                    "", tk.END, iid=str(p["index"]),
+                    values=(f"{format_timecode(p['start'], info.time_fps)} - "
+                            f"{format_timecode(p['end'], info.time_fps)}",
+                            Path(p["out_path"]).name, p["reason"] or "待导出"),
+                    tags=["bad"] if p["status"] == "invalid" else [])
+            status_var.set(f"开始导出 {len(valid)} 段…")
+            win.update_idletasks()
+
+            def worker() -> None:
+                done = 0
+                failures: list[str] = []
+                for p in plan:
+                    if p["status"] != "ok":
+                        continue
+                    start, end, out = p["start"], p["end"], p["out_path"]
+                    try:
+                        Path(out).parent.mkdir(parents=True, exist_ok=True)
+                        if mode_var.get() == "copy":
+                            cmd = build_copy_trim_cmd(
+                                src, out, start, end, ffmpeg,
+                                to_end=end >= total - 0.05,
+                                has_audio=bool(info.audio_codec))
+                        else:
+                            cmd = build_single_reencode_cmd(
+                                src, out, ffmpeg, base_spec, crf=crf, preset=preset,
+                                use_nvenc=use_nvenc, src_fps=info.time_fps,
+                                scale_mode="plain", trim_start=start,
+                                trim_duration=end - start, has_audio=bool(info.audio_codec))
+                        rc, stderr = run_ffmpeg_step(cmd, cancel_event)
+                        if rc == 0 and Path(out).is_file():
+                            done += 1
+                            win.after(0, lambda p=p: result_tree.item(
+                                str(p["index"]), tags=["ok"]))
+                        else:
+                            failures.append(f"{Path(out).name}: {(stderr or '')[-200:]}")
+                            win.after(0, lambda p=p: result_tree.item(
+                                str(p["index"]), tags=["bad"]))
+                    except Exception as exc:  # noqa: BLE001
+                        failures.append(f"{Path(out).name}: {exc}")
+                        win.after(0, lambda p=p: result_tree.item(
+                            str(p["index"]), tags=["bad"]))
+                win.after(0, lambda: finish(done, failures))
+
+            def finish(done: int, failures: list[str]) -> None:
+                status_var.set(f"完成 {done} 段" + (f"，失败 {len(failures)} 段" if failures else ""))
+                self.append_log(f"多段导出：完成 {done} 段"
+                                + (f"，失败 {len(failures)} 段" if failures else ""))
+                if failures:
+                    messagebox.showerror("部分片段导出失败", "\n".join(failures[:8]), parent=win)
+
+            threading.Thread(target=worker, daemon=True).start()
+
+        btn_row = ttk.Frame(body)
+        btn_row.pack(side=tk.BOTTOM, fill=tk.X, pady=(10, 0))
+        ttk.Button(btn_row, text="添加区间", command=lambda: add_row()).pack(side=tk.LEFT)
+        ttk.Button(btn_row, text="取消", command=win.destroy, width=9).pack(side=tk.RIGHT)
+        ttk.Button(
+            btn_row, text="导出片段", command=start_export,
+            style="Accent.TButton", width=12,
+        ).pack(side=tk.RIGHT, padx=(0, 8))
+        result_tree.pack(fill=tk.BOTH, expand=True, pady=(10, 0))
+
+        def _on_close() -> None:
+            self.export_win = None
+            win.destroy()
+        win.protocol("WM_DELETE_WINDOW", _on_close)
+
     # ---------- 删除素材（单个 / 批量，全部走回收站） ----------
     def delete_selected_files(self) -> None:
         """把选中的素材从硬盘删除（移到回收站），支持多选批量删。"""
@@ -2662,6 +2942,7 @@ class VideoMergerApp:
         if self.trims.get(path):
             name_text = "✂ " + name_text
         return (
+            "",
             index,
             name_text,
             duration_text,
@@ -2713,6 +2994,107 @@ class VideoMergerApp:
         except tk.TclError:
             pass
 
+    # ---------- P1-1 缩略图懒加载 ----------
+    def _thumb_cache_dir(self) -> str:
+        if not self._thumb_dir:
+            self._thumb_dir = tempfile.mkdtemp(prefix="vm_thumb_")
+        return self._thumb_dir
+
+    def toggle_thumbs(self) -> None:
+        if self.thumbs_enabled.get():
+            self._ensure_thumb_worker()
+            self._enqueue_thumbs()
+        else:
+            with self._thumb_lock:
+                self._thumb_queue.clear()
+                self._thumb_pending.clear()
+            self._thumbs.clear()
+            for iid in self.tree.get_children():
+                self.tree.item(iid, image="")
+            self.refresh_list()
+
+    def _ensure_thumb_worker(self) -> None:
+        if self._thumb_worker_started:
+            return
+        self._thumb_worker_started = True
+        threading.Thread(target=self._thumb_worker, daemon=True).start()
+
+    def _enqueue_thumbs(self) -> None:
+        if not self.thumbs_enabled.get():
+            return
+        with self._thumb_lock:
+            for path in self.paths:
+                if path in self._thumbs or path in self._thumb_pending:
+                    continue
+                self._thumb_pending.add(path)
+                self._thumb_queue.append(path)
+
+    def _thumb_worker(self) -> None:
+        while True:
+            with self._thumb_lock:
+                path = self._thumb_queue.popleft() if self._thumb_queue else None
+            if path is None:
+                time.sleep(0.2)
+                continue
+            if path not in self.paths:
+                with self._thumb_lock:
+                    self._thumb_pending.discard(path)
+                continue
+            png = self._extract_thumb(path)
+            self.root.after(0, lambda p=path, img=png: self._apply_thumb(p, img))
+
+    def _extract_thumb(self, src: str) -> str | None:
+        ffmpeg = find_binary("ffmpeg", self.ffmpeg_var.get().strip() or None)
+        if not ffmpeg:
+            return None
+        info = self.infos.get(src)
+        total = (info.video_duration or info.duration) if info else 0.0
+        seek = max(0.5, total * 0.1) if total > 1 else 0.0
+        out = Path(self._thumb_cache_dir()) / (str(abs(hash(src))) + ".png")
+        cmd = [
+            ffmpeg, "-y", "-loglevel", "error", "-nostdin",
+            "-ss", f"{seek:.2f}", "-i", src, "-frames:v", "1",
+            "-vf", "scale=176:99:force_original_aspect_ratio=decrease",
+            "-f", "image2", str(out),
+        ]
+        try:
+            rc, _ = run_ffmpeg_step(cmd)
+            if rc == 0 and out.is_file():
+                return str(out)
+        except Exception:  # noqa: BLE001
+            return None
+        return None
+
+    def _apply_thumb(self, path: str, png: str | None) -> None:
+        with self._thumb_lock:
+            self._thumb_pending.discard(path)
+        if not self.thumbs_enabled.get() or path not in self.paths:
+            return
+        if not png:
+            return
+        try:
+            img = tk.PhotoImage(file=png)
+        except tk.TclError:
+            return
+        self._thumbs[path] = img
+        iid = str(self.paths.index(path) + 1)
+        try:
+            self.tree.item(iid, image=img)
+        except tk.TclError:
+            pass
+
+    def _apply_cached_thumbs(self) -> None:
+        if not self.thumbs_enabled.get():
+            return
+        for index, path in enumerate(self.paths, start=1):
+            img = self._thumbs.get(path)
+            if img is None:
+                continue
+            try:
+                self.tree.item(str(index), image=img)
+            except tk.TclError:
+                pass
+
     def refresh_list(self) -> None:
         """重绘素材列表。
 
@@ -2745,10 +3127,12 @@ class VideoMergerApp:
                 self.tree.insert("", "end", iid=str(index), values=values)
             self._row_paths = list(paths)
             self._restore_selection(selected)
+            self._apply_cached_thumbs()
 
         self.list_count_label.configure(text=f"{len(paths)} 个视频")
         self.refresh_summary()
         self.update_probe_state()
+        self._enqueue_thumbs()
 
     def refresh_summary(self) -> None:
         count = len(self.paths)
@@ -4868,6 +5252,7 @@ class VideoMergerApp:
             self.task_tree.insert(
                 "", "end", iid=str(index),
                 values=(position, task.label, task.status, f"{int(task.progress * 100)}%"),
+                tags=[_status_tag(task.status)],
             )
 
     def _update_task_row(self, task: MergeTask) -> None:
@@ -4888,6 +5273,7 @@ class VideoMergerApp:
                 return
             self.task_tree.set(iid, "status", task.status)
             self.task_tree.set(iid, "progress", f"{int(task.progress * 100)}%")
+            self.task_tree.item(iid, tags=[_status_tag(task.status)])
         except tk.TclError:
             pass
 
@@ -4970,6 +5356,129 @@ class VideoMergerApp:
                 candidates.append((f"队列任务 · {task.label}", task.output))
         return candidates
 
+    def open_regularize_names(self) -> None:
+        """P1-2：批量规整素材文件名（先 dry-run 对照表，确认后才落盘重命名）。"""
+        existing = getattr(self, "regularize_win", None)
+        if existing is not None:
+            try:
+                if existing.winfo_exists():
+                    existing.deiconify()
+                    existing.lift()
+                    return
+            except tk.TclError:
+                pass
+        if not self.paths:
+            messagebox.showinfo("没有素材", "请先添加需要规整的视频。")
+            return
+
+        plan = plan_regularize_names(self.paths)
+        renames = [p for p in plan if p["status"] == "rename"]
+        blocked = [p for p in plan if p["status"] in ("conflict", "illegal")]
+
+        win = tk.Toplevel(self.root)
+        self.regularize_win = win
+        win.title("批量规整文件名 · 视频无损合并")
+        win.transient(self.root)
+        win.geometry("760x460")
+        body = ttk.Frame(win, padding=(14, 12))
+        body.pack(fill=tk.BOTH, expand=True)
+        ttk.Label(body, text="批量规整文件名", style="Title.TLabel").pack(anchor=tk.W)
+        ttk.Label(
+            body,
+            text="按集号统一命名（剧名 + 两位集号）。先对照表确认，标红项不会被改动；执行后硬盘文件同步重命名。",
+            style="Hint.TLabel",
+        ).pack(anchor=tk.W, pady=(2, 8))
+
+        tree_box = ttk.Frame(body)
+        tree_box.pack(fill=tk.BOTH, expand=True)
+        tree = ttk.Treeview(
+            tree_box, columns=("old", "new", "status", "reason"),
+            show="headings", selectmode="extended",
+        )
+        for key, text, width, anchor in (
+            ("old", "原文件名", 250, tk.W), ("new", "规整为", 250, tk.W),
+            ("status", "状态", 90, tk.CENTER), ("reason", "说明", 180, tk.W),
+        ):
+            tree.heading(key, text=text)
+            tree.column(key, width=width, anchor=anchor)
+        tree.tag_configure("bad", foreground="#C0453C")
+        tree.tag_configure("ok", foreground="#2C7A62")
+        scroll = ttk.Scrollbar(tree_box, orient=tk.VERTICAL, command=tree.yview)
+        tree.configure(yscrollcommand=scroll.set)
+        tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        scroll.pack(side=tk.RIGHT, fill=tk.Y)
+
+        status_label = ttk.Label(body, style="Hint.TLabel")
+        buttons = ttk.Frame(body)
+        buttons.pack(side=tk.BOTTOM, fill=tk.X, pady=(8, 0))
+        status_label.pack(side=tk.BOTTOM, anchor=tk.W, pady=(6, 0))
+
+        for item in plan:
+            tags: list[str] = []
+            if item["status"] in ("conflict", "illegal"):
+                tags = ["bad"]
+            elif item["status"] == "rename":
+                tags = ["ok"]
+            tree.insert(
+                "", tk.END,
+                values=(item["old_name"], item["new_name"], item["status"], item["reason"]),
+                tags=tags,
+            )
+        status_label.configure(
+            text=f"可规整 {len(renames)} 个；冲突/非法 {len(blocked)} 个；其余保持原名。"
+        )
+
+        def apply() -> None:
+            if not renames:
+                messagebox.showinfo("无需改动", "没有需要规整的文件名。", parent=win)
+                return
+            if blocked:
+                messagebox.showwarning(
+                    "存在冲突项", "有标红的冲突/非法文件名，请先处理后再执行规整。", parent=win)
+                return
+            if not messagebox.askyesno(
+                "确认重命名", f"将把 {len(renames)} 个文件按上表重命名，是否继续？", parent=win):
+                return
+            name_map = {
+                p["path"]: str(Path(p["path"]).with_name(p["new_name"]))
+                for p in renames
+            }
+            succeeded: dict[str, str] = {}
+            failures: list[str] = []
+            for old, new in name_map.items():
+                try:
+                    Path(old).rename(Path(new))
+                except OSError as exc:
+                    failures.append(f"{Path(old).name}: {exc}")
+                    continue
+                self._rekey_probe_cache(old, new)
+                if old in self.trims:
+                    self.trims[new] = self.trims.pop(old)
+                succeeded[old] = new
+            self.paths = [succeeded.get(p, p) for p in self.paths]
+            if failures:
+                messagebox.showerror("部分重命名失败", "\n".join(failures[:10]), parent=win)
+            if not self.output_path_is_custom():
+                self.set_output_path(self.default_output_path())
+            self.refresh_list()
+            self.append_log(f"批量规整完成：{len(renames) - len(failures)} 个文件已重命名。")
+            self.regularize_win = None
+            win.destroy()
+
+        apply_btn = ttk.Button(
+            buttons, text="执行重命名", command=apply,
+            style="Accent.TButton", width=12,
+        )
+        apply_btn.pack(side=tk.RIGHT, padx=(0, 6))
+        ttk.Button(buttons, text="关闭", command=win.destroy, width=8).pack(side=tk.RIGHT)
+        if blocked or not renames:
+            apply_btn.state(["disabled"])
+
+        def _on_close() -> None:
+            self.regularize_win = None
+            win.destroy()
+        win.protocol("WM_DELETE_WINDOW", _on_close)
+
     def open_name_preview(self) -> None:
         """命名预览窗口：出片前列出整批候选成片名，标注重名与非法字符。"""
         existing = getattr(self, "name_preview_win", None)
@@ -5007,8 +5516,8 @@ class VideoMergerApp:
         ):
             tree.heading(key, text=text)
             tree.column(key, width=width, anchor=anchor)
-        tree.tag_configure("duplicate", foreground="#c62828")
-        tree.tag_configure("illegal", foreground="#c62828")
+        tree.tag_configure("duplicate", foreground="#C0453C")
+        tree.tag_configure("illegal", foreground="#C0453C")
         scroll = ttk.Scrollbar(tree_box, orient=tk.VERTICAL, command=tree.yview)
         tree.configure(yscrollcommand=scroll.set)
         tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
@@ -5107,6 +5616,8 @@ class VideoMergerApp:
         ):
             tree.heading(key, text=text)
             tree.column(key, width=width, anchor=anchor)
+        for tag, color in STATUS_TAG_COLORS.items():
+            tree.tag_configure(tag, foreground=color)
         scroll = ttk.Scrollbar(tree_box, orient=tk.VERTICAL, command=tree.yview)
         tree.configure(yscrollcommand=scroll.set)
         tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
@@ -5242,6 +5753,7 @@ class VideoMergerApp:
                     "", "end", iid=str(index),
                     values=(self._task_time_text(task), task.label, task.status,
                             short_text(task_reason(task)), task.output or ""),
+                    tags=[_status_tag(task.status)],
                 )
             total = len(self._history_indices())
             count_var.set(f"显示 {len(filtered)} / 共 {total} 条")

@@ -646,6 +646,129 @@ def scan_name_candidates(paths: list[str]) -> list[dict]:
     return results
 
 
+def plan_regularize_names(paths: list[str]) -> list[dict]:
+    """批量规整素材文件名（P1-2）：把集号写法统一成「剧名 + 两位集号」。
+
+    只做静态规划、不碰硬盘。返回与 ``paths`` 一一对应的计划项：
+
+    ``path`` 原路径；``old_name / old_stem`` 原名；``new_name / new_stem`` 规划名；
+    ``status`` 取值：``keep`` 无需改动、``rename`` 可规整、``conflict`` 目标被占用、
+    ``illegal`` 规整后含非法字符或为空；``reason`` 给人看的说明。
+
+    规则：
+    - 识别不到集号、区间命名（如 1-13）、提不出剧名的，保持原名；
+    - 统一去掉「第 / EP / 集」等标记词，集号补零到两位（>99 不补零）；
+    - 带季号（S01）的保留季号，集号用 E 衔接；
+    - 目标名在本批内重复、或磁盘上已存在另一个同名文件，标为 conflict。
+    """
+    results: list[dict] = []
+    for p in paths:
+        src = Path(p)
+        info = parse_episode_number(src.stem)
+        item: dict[str, object] = {
+            "path": p, "old_name": src.name, "old_stem": src.stem,
+            "new_stem": src.stem, "new_name": src.name,
+            "status": "keep", "reason": "",
+        }
+        if info.number is None:
+            item["reason"] = "未识别到集号，保持原名"
+            results.append(item)
+            continue
+        if info.number_end is not None:
+            item["reason"] = "区间命名，保持原名"
+            results.append(item)
+            continue
+        base = info.series_base
+        if not base:
+            item["reason"] = "无法提取剧名，保持原名"
+            results.append(item)
+            continue
+        num = info.number
+        pad = f"{num:02d}" if num <= 99 else str(num)
+        new_stem = f"{base}E{pad}" if info.season else f"{base}{pad}"
+        new_stem = _ILLEGAL_NAME_CHARS.sub("", new_stem).strip(" _-.")
+        if not new_stem:
+            item["status"] = "illegal"
+            item["reason"] = "规整后名称为空"
+            results.append(item)
+            continue
+        if _ILLEGAL_NAME_CHARS.search(new_stem):
+            item["status"] = "illegal"
+            item["reason"] = "名称含非法字符"
+            results.append(item)
+            continue
+        item["new_stem"] = new_stem
+        item["new_name"] = new_stem + src.suffix
+        if new_stem == src.stem:
+            item["reason"] = "命名已规范"
+            results.append(item)
+            continue
+        item["status"] = "rename"
+        results.append(item)
+
+    # 批内目标名重复（忽略大小写）
+    seen: dict[str, int] = {}
+    for item in results:
+        if item["status"] == "rename":
+            key = str(item["new_stem"]).lower()
+            seen[key] = seen.get(key, 0) + 1
+    for item in results:
+        if item["status"] != "rename":
+            continue
+        key = str(item["new_stem"]).lower()
+        target = Path(str(item["path"])).with_name(str(item["new_name"]))
+        if seen[key] > 1:
+            item["status"] = "conflict"
+            item["reason"] = "规整后与其他素材重名"
+        elif target.exists() and target.resolve() != Path(str(item["path"])).resolve():
+            item["status"] = "conflict"
+            item["reason"] = "目标文件已存在"
+    return results
+
+
+def plan_segment_exports(
+    src: str,
+    intervals: list[tuple[float, float]],
+    out_dir: str,
+    prefix: str = "",
+    duration: float = 0.0,
+) -> list[dict]:
+    """单文件多段区间批量导出规划（P1-3）：校验区间并生成输出路径。
+
+    ``intervals`` 为 ``(开始秒, 结束秒)``；``duration`` 为源片时长（>0 时才校验上界）。
+    返回逐项计划：``index / start / end / out_path / status / reason``，
+    ``status`` 为 ``ok`` 或 ``invalid``。纯规划，不执行导出。
+    """
+    src_path = Path(src)
+    stem = prefix or src_path.stem
+    out_dir_path = Path(out_dir)
+    planned: list[dict] = []
+    for index, pair in enumerate(intervals, start=1):
+        try:
+            start = float(pair[0] or 0.0)
+            end = float(pair[1] or 0.0)
+        except (TypeError, ValueError, IndexError):
+            planned.append({"index": index, "start": 0.0, "end": 0.0,
+                            "out_path": "", "status": "invalid", "reason": "区间不是有效数字"})
+            continue
+        item: dict[str, object] = {
+            "index": index, "start": start, "end": end,
+            "out_path": "", "status": "ok", "reason": "",
+        }
+        if start < 0:
+            item["status"], item["reason"] = "invalid", "开始时间不能为负"
+        elif end <= start:
+            item["status"], item["reason"] = "invalid", "结束时间必须晚于开始时间"
+        elif duration > 0 and end > duration + 0.05:
+            item["status"], item["reason"] = "invalid", "区间超出片长"
+        else:
+            safe = _ILLEGAL_NAME_CHARS.sub("", stem).strip(" _-.") or "片段"
+            out_path = out_dir_path / f"{safe}_part{index:02d}.mp4"
+            item["out_path"] = str(out_path)
+        planned.append(item)
+    return planned
+
+
 def group_key_for(path: str) -> str:
     """Group key = file stem with the trailing sequence number removed.
 

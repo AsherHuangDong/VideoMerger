@@ -15,3 +15,7 @@ venv/
 _scratch/
 tests/_all_tests.log
 *.tmp
+
+# --- UI 设计工具中间产物（设计稿已发布到飞书文档）---
+design/
+style.json

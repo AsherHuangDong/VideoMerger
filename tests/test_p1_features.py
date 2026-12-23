@@ -1,0 +1,111 @@
+# -*- coding: utf-8 -*-
+"""P1-1 缩略图开关 / P1-2 规整命名 / P1-3 多段导出：界面冒烟。
+
+纯规划逻辑在 test_regularize_export.py；这里只走真实对话框构造与取数，
+不触发真实 FFmpeg 导出。
+"""
+import os
+import sys
+import tempfile
+import tkinter as tk
+from pathlib import Path
+
+sys.stdout.reconfigure(encoding="utf-8", line_buffering=True)
+sys.path.insert(0, r"D:\tools\VideoMerger")
+
+os.environ["VIDEOMERGER_TASKS"] = os.path.join(
+    tempfile.gettempdir(), f"vm_tasks_p1_{os.getpid()}.json")
+
+import video_merger as vm  # noqa: E402
+
+bad = 0
+
+
+def check(label: str, got, expect) -> None:
+    global bad
+    ok = got == expect
+    bad += 0 if ok else 1
+    print(f"{'OK ' if ok else '!! '}{label:36} -> {got!r}  (期望 {expect!r})")
+
+
+vm.filedialog.askopenfilenames = lambda **k: ()
+vm.filedialog.askopenfilename = lambda **k: ""
+vm.filedialog.askdirectory = lambda **k: ""
+vm.filedialog.asksaveasfilename = lambda **k: ""
+vm.messagebox.showinfo = lambda *a, **k: None
+vm.messagebox.showwarning = lambda *a, **k: None
+vm.messagebox.showerror = lambda *a, **k: None
+vm.messagebox.askyesno = lambda *a, **k: True
+vm.VideoMergerApp.start_probe = lambda self: None
+vm.VideoMergerApp._auto_delete_sources = lambda self, task, verified: None
+
+root = tk.Tk()
+root.withdraw()
+WORK = Path(tempfile.mkdtemp(prefix="vm_p1_"))
+
+
+def make(name):
+    p = WORK / name
+    p.write_bytes(b"\0")
+    return str(p)
+
+
+app = vm.VideoMergerApp(root)
+files = [make("小姨你好香1.mp4"), make("小姨你好香2.mp4"), make("无集号.mp4")]
+app.paths = files
+
+# ---------------- P1-2 规整命名对话框 ----------------
+print("=== P1-2 批量规整命名 ===")
+app.open_regularize_names()
+root.update_idletasks()
+check("规整窗口已创建", app.regularize_win is not None, True)
+
+
+def find_tree(w):
+    for c in w.winfo_children():
+        if c.winfo_class() == "Treeview":
+            return c
+        found = find_tree(c)
+        if found:
+            return found
+    return None
+
+
+rtree = find_tree(app.regularize_win)
+check("对照表 3 行", len(rtree.get_children()), 3)
+statuses = [rtree.set(iid, "status") for iid in rtree.get_children()]
+print(f"     状态: {statuses}")
+check("两个补零项可规整", statuses.count("rename"), 2)
+check("无集号保持", statuses.count("keep"), 1)
+app.regularize_win.destroy()
+app.regularize_win = None
+
+# ---------------- P1-3 多段导出对话框 ----------------
+print()
+print("=== P1-3 多段区间导出 ===")
+app.open_segment_export()
+root.update_idletasks()
+check("导出窗口已创建", app.export_win is not None, True)
+# 至少一个区间输入行 + 结果表
+check("结果表已生成", find_tree(app.export_win) is not None, True)
+app.export_win.destroy()
+app.export_win = None
+
+# ---------------- P1-1 缩略图开关 ----------------
+print()
+print("=== P1-1 缩略图懒加载 ===")
+app.thumbs_enabled.set(True)
+app.toggle_thumbs()
+root.update_idletasks()
+check("worker 已启动", app._thumb_worker_started, True)
+check("待处理队列 = 3", len(app._thumb_pending), 3)
+app.thumbs_enabled.set(False)
+app.toggle_thumbs()
+root.update_idletasks()
+check("关闭后队列清空", len(app._thumb_pending), 0)
+check("关闭后图片引用清空", len(app._thumbs), 0)
+
+root.destroy()
+print()
+print(f"失败 {bad} 项")
+sys.exit(1 if bad else 0)
