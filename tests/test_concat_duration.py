@@ -46,12 +46,17 @@ def run(cmd):
         raise SystemExit(1)
 
 
-def make_clip(path, seconds, color):
-    run([FFMPEG, "-y", "-loglevel", "error", "-nostdin",
-         "-f", "lavfi", "-i", f"color=c={color}:s=640x360:r=25:d={seconds}",
-         "-f", "lavfi", "-i", f"sine=frequency=440:sample_rate=48000:duration={seconds}",
-         "-c:v", "libx264", "-preset", "ultrafast", "-crf", "30", "-pix_fmt", "yuv420p",
-         "-c:a", "aac", "-b:a", "128k", "-shortest", str(path)])
+def make_clip(path, seconds, color, audio_seconds=None):
+    a_sec = seconds if audio_seconds is None else audio_seconds
+    cmd = [FFMPEG, "-y", "-loglevel", "error", "-nostdin",
+           "-f", "lavfi", "-i", f"color=c={color}:s=640x360:r=25:d={seconds}",
+           "-f", "lavfi", "-i", f"sine=frequency=440:sample_rate=48000:duration={a_sec}",
+           "-c:v", "libx264", "-preset", "ultrafast", "-crf", "30", "-pix_fmt", "yuv420p",
+           "-c:a", "aac", "-b:a", "128k"]
+    if audio_seconds is None:
+        cmd.append("-shortest")
+    cmd.append(str(path))
+    run(cmd)
 
 
 def pack_pts(stream_kind):
@@ -96,6 +101,23 @@ vpts = pack_pts("v")
 gaps = [vpts[i + 1] - vpts[i] for i in range(len(vpts) - 1)]
 max_gap = max(gaps) if gaps else 0.0
 check("接缝没有被拉大的间隙（<50ms）", max_gap < 0.05, f"最大间隔 {max_gap * 1000:.1f}ms")
+
+# 专项：音频流比视频流长时，清单 duration 必须钉在视频流时长上，
+# 不能取 max(视频,音频)，否则视频段尾会被音频拖长挂空并逐段累积。
+C = WORK / "c.mp4"
+make_clip(C, 2.0, "green", audio_seconds=2.4)
+cinfo = probe(str(C), FFPROBE)
+clist = WORK / "concat_av.txt"
+mc.write_concat_list([str(C)], str(clist), [cinfo.video_duration], infos=[cinfo])
+clines = [ln.split()[1] for ln in Path(clist).read_text(encoding="utf-8").splitlines()
+          if ln.startswith("duration ")]
+c_dur = float(clines[0])
+check("音频偏长时 duration 取视频流时长",
+      abs(c_dur - cinfo.video_duration) < 0.05,
+      f"duration={c_dur:.3f} 视频={cinfo.video_duration:.3f} 音频={cinfo.audio_duration:.3f}")
+check("duration 未被音频时长拖长",
+      c_dur < (cinfo.audio_duration or 0) - 0.05,
+      f"duration={c_dur:.3f} 音频={cinfo.audio_duration:.3f}")
 
 print(f"\n结果：{len(OKS)} 通过 / {len(FAILS)} 失败；工作目录 {WORK}")
 if FAILS:

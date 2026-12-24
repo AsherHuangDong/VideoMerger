@@ -2548,21 +2548,30 @@ def write_concat_list(
 ) -> None:
     """Write a concat list with an explicit per-segment ``duration``.
 
-    CRITICAL: why each segment needs an explicit duration. The concat demuxer
-    otherwise lays each segment out by its *container* duration, but MP4
-    containers here carry a small tail padding: the container often runs
-    12~33 ms longer than the actual video/audio stream (a trailing frame or
-    audio packet kept by the muxer). Stream-copying keeps that padding at
-    every seam, and with a 10~20 episode batch the per-segment tail padding
-    stacks up: the video track ends up ~0.7~0.85 s longer than the audio, so
-    after a head-to-head start the audio drifts ahead and the sync looks worse
-    the farther in you play.
+    The video track is the sync reference, and the two mux chains must share
+    the SAME per-segment length:
 
-    Writing ``duration`` pins the segment to the longer of its real video and
-    audio stream durations, so the tail padding is not carried into the
-    output timeline. The compressed packets are still copied bit-for-bit;
-    this only tells the demuxer where each segment's timeline ends, so no
-    frames are dropped.
+      * video chain — read from this concat demuxer, copied bit-for-bit;
+      * audio chain (fallback) — each segment is trimmed/padded to
+        ``video_duration`` in its own filter (see ``build_lossless_cmd``).
+
+    So the list ``duration`` here is pinned to the *video stream duration*, so
+    the copied video segment ends on its last real frame. Two things this must
+    NOT do:
+
+      * Do not lay segments out by the *container* duration. MP4 containers
+        often carry 12~33 ms of tail padding beyond the real stream; copied
+        video keeps that padding at every seam and it stacks across a 10~20
+        episode batch, stretching the video ahead of the audio.
+      * Do not take ``max(video, audio)``. When a source's audio stream runs a
+        few tens of ms longer than the video (AAC frame / encoder-delay tail
+        padding), pinning to the audio length leaves the video tail hanging
+        empty for that margin on every segment; the empty margins stack and
+        the video ends up ahead of the audio again. The audio tail padding is
+        dropped harmlessly — it is not real sound.
+
+    The compressed packets are still copied bit-for-bit; this only tells the
+    demuxer where each segment's timeline ends, so no frames are dropped.
 
     The earlier green-screen concern was caused by HEVC segments carrying
     incompatible VPS/SPS/PPS layouts (not by the duration line itself); the
@@ -2576,7 +2585,9 @@ def write_concat_list(
             audio_dur = 0.0
             if infos and index < len(infos):
                 audio_dur = infos[index].audio_duration or 0.0
-            segment_dur = max(video_dur, audio_dur)
+            # Video is the reference; fall back to audio only when there is no
+            # usable video stream (pure-audio segment).
+            segment_dur = video_dur if video_dur > 0 else audio_dur
             if segment_dur > 0:
                 handle.write(f"duration {segment_dur:.6f}\n")
 

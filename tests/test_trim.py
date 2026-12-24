@@ -305,6 +305,7 @@ app.root.update()
 # ============ 7. 裁剪任务不自动删素材 ============
 print("\n--- 7. 裁剪过的任务保留素材 ---")
 check_true("任务记下了裁剪后的时长", task.effective_duration > 0, task.effective_duration)
+app.auto_delete_var.set(True)  # 在自动删除开启的前提下验证裁剪素材被保留
 _real_auto_delete(app, task, True)
 check("自检通过也不会删裁剪素材", all(Path(p).exists() for p in clips), True)
 check_true("日志说明保留素材", "已保留素材" in app.log_text.get("1.0", "end"))
