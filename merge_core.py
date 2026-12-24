@@ -2546,39 +2546,39 @@ def write_concat_list(
     durations: Optional[list[float]] = None,
     infos: Optional[list["MediaInfo"]] = None,
 ) -> None:
-    """Write a plain concat list — file lines only, no timing directives.
+    """Write a concat list with an explicit per-segment ``duration``.
 
-    CRITICAL: the ``duration``/``outpoint`` directives were the cause of the
-    green-screen corruption. When a segment was re-encoded (different GOP and
-    HEVC parameter sets) but ``duration`` forced the ORIGINAL video duration,
-    the concat demuxer produced timestamp gaps at the boundary and hardware
-    decoders rendered the following segment with a stale SPS — bright green
-    frames + jitter. Measured on an 8-segment HEVC batch: with those directives
-    6 sampled points were green (UAVG~106); without them all 24 points were
-    clean (UAVG 118-127), total duration matched within 0.05 s and frame count
-    was exact (82965/82965).
+    CRITICAL: why each segment needs an explicit duration. The concat demuxer
+    otherwise lays each segment out by its *container* duration, but MP4
+    containers here carry a small tail padding: the container often runs
+    12~33 ms longer than the actual video/audio stream (a trailing frame or
+    audio packet kept by the muxer). Stream-copying keeps that padding at
+    every seam, and with a 10~20 episode batch the per-segment tail padding
+    stacks up: the video track ends up ~0.7~0.85 s longer than the audio, so
+    after a head-to-head start the audio drifts ahead and the sync looks worse
+    the farther in you play.
 
-    A plain file list lets ffmpeg use each file's real container duration,
-    which already tracks the video track closely for normal media. Only when
-    a segment's audio is substantially longer than its video (>0.5 s) is an
-    explicit duration written, to avoid frozen-video + running-audio gaps;
-    that case is rare and never applies to stream-copied video segments.
+    Writing ``duration`` pins the segment to the longer of its real video and
+    audio stream durations, so the tail padding is not carried into the
+    output timeline. The compressed packets are still copied bit-for-bit;
+    this only tells the demuxer where each segment's timeline ends, so no
+    frames are dropped.
+
+    The earlier green-screen concern was caused by HEVC segments carrying
+    incompatible VPS/SPS/PPS layouts (not by the duration line itself); the
+    encoder path now repeats parameter sets in-band on every IDR, so a
+    boundary gap no longer leaves a decoder on a stale SPS.
     """
     with open(list_path, "w", encoding="utf-8", newline="\n") as handle:
         for index, path in enumerate(paths):
             handle.write(f"file '{_concat_escape(path)}'\n")
-            need_duration = False
-            value = 0.0
-            if durations and index < len(durations) and durations[index] > 0:
-                value = durations[index]
-                if infos and index < len(infos):
-                    info = infos[index]
-                    audio_dur = info.audio_duration or 0
-                    # Only force duration when audio runs far past video.
-                    if audio_dur and (audio_dur - value) > 0.5:
-                        need_duration = True
-            if need_duration:
-                handle.write(f"duration {value:.6f}\n")
+            video_dur = durations[index] if durations and index < len(durations) and durations[index] > 0 else 0.0
+            audio_dur = 0.0
+            if infos and index < len(infos):
+                audio_dur = infos[index].audio_duration or 0.0
+            segment_dur = max(video_dur, audio_dur)
+            if segment_dur > 0:
+                handle.write(f"duration {segment_dur:.6f}\n")
 
 
 def audio_params_match(infos: list[MediaInfo]) -> bool:

@@ -8,6 +8,7 @@ PY = sys.executable
 DIR = Path(r"D:\tools\VideoMerger")
 FILES = [
     "test_trim.py", "test_unify_canvas.py", "test_seam_timeline.py",
+    "test_concat_duration.py",
     "test_canvas_ratio.py", "test_fps_timescale.py",
     "test_range_merge.py", "test_single_file.py", "test_replace.py",
     "test_queue_features.py", "test_history_output_ui.py", "test_history_filter.py",
