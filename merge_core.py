@@ -1631,20 +1631,31 @@ def _container_duration(info: MediaInfo) -> float:
 def expected_output_duration(infos: list[MediaInfo], audio: bool = False) -> float:
     """按 concat demuxer 的时间轴模型估算输出时长（秒）。
 
-    concat 用每个文件的**容器声明时长**做偏移，所以缺失内容的位置会留下一
-    段空档（时间轴得以保留）；只有最后一个文件的尾部会被真正截断。因此：
+    concat 清单每段 `duration` 钉在视频流真实时长（见 ``write_concat_list``），
+    所以完好段的预期也按流真实时长求和，不能拿容器声明时长——MP4 容器常在
+    尾部多挂几十毫秒垫片/音频包，N 段累积会把预期抬高 1 秒以上，自检把
+    帧数完全守恒的成片误判成"时长不符"。
 
-        输出时长 ≈ 前 N-1 个文件的容器时长之和 + 最后一个文件的实际可读时长
-
-    源文件完好时该式退化为"所有容器时长之和"，与历史行为一致。
-    ``audio=True`` 时用实际可听时长（同样只影响最后一个文件）。
+    只有被截断的源文件需要保留容器时长模型：moov 声明完整而实际数据被砍，
+    流复制时缺失位置要按容器时长留空档；这类段前 N-1 段仍取容器时长，
+    最后一段取实际可读时长。
+    ``audio=True`` 时用音频流时长（截断段按保留比例折算）。
     """
     if not infos:
         return 0.0
     real = [info.real_audio_duration if audio else info.real_duration for info in infos]
     if len(infos) == 1:
         return real[0]
-    return sum(_container_duration(info) for info in infos[:-1]) + real[-1]
+    total = 0.0
+    for info in infos[:-1]:
+        if info.truncated:
+            total += _container_duration(info)
+        elif audio:
+            total += info.audio_duration or info.duration
+        else:
+            total += info.video_duration or info.duration
+    total += real[-1]
+    return total
 
 
 def can_stream_copy(infos: list[MediaInfo]) -> tuple[bool, str]:

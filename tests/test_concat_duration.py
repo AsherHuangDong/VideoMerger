@@ -119,6 +119,37 @@ check("duration 未被音频时长拖长",
       c_dur < (cinfo.audio_duration or 0) - 0.05,
       f"duration={c_dur:.3f} 音频={cinfo.audio_duration:.3f}")
 
+# 专项：预期时长不能拿容器声明时长求和。MP4 尾部常挂几十毫秒垫片/音频包，
+# 完好段若按容器时长累计，20 段会把预期抬高 1 秒以上，帧数守恒的成片被误判
+# “时长不符”。完好段按视频流真实时长求和；截断段才保留容器空档模型。
+def make_info(video_dur, fmt_dur, audio_dur=0.0, truncated=False):
+    info = mc.MediaInfo(
+        path="x.mp4", duration=video_dur, width=640, height=360,
+        video_codec="h264", audio_codec="aac", fps=30.0, pix_fmt="yuv420p",
+        sample_rate=48000, channels=2, format_duration=fmt_dur,
+        video_duration=video_dur, audio_duration=audio_dur, frame_count=0,
+        avg_fps=30.0)
+    info.truncated = truncated
+    return info
+
+
+good_a = make_info(396.17, 396.20)
+good_b = make_info(430.03, 430.10)
+exp_good = mc.expected_output_duration([good_a, good_b])
+check("完好段预期按视频流时长求和",
+      abs(exp_good - (396.17 + 430.03)) < 0.05, f"{exp_good:.3f}")
+check("完好段预期未被容器垫片抬高",
+      exp_good < (396.20 + 430.10) - 0.05, f"{exp_good:.3f}")
+check("单段返回真实视频时长",
+      abs(mc.expected_output_duration([good_a]) - 396.17) < 0.05,
+      f"{mc.expected_output_duration([good_a]):.3f}")
+
+broken = make_info(100.0, 120.0, truncated=True)
+good_c = make_info(200.0, 200.10)
+exp_broken = mc.expected_output_duration([broken, good_c])
+check("截断段前 N-1 仍按容器时长留空档",
+      abs(exp_broken - (120.0 + 200.0)) < 0.05, f"{exp_broken:.3f}")
+
 print(f"\n结果：{len(OKS)} 通过 / {len(FAILS)} 失败；工作目录 {WORK}")
 if FAILS:
     print("失败项：", FAILS)
