@@ -423,6 +423,60 @@ class VideoMergerApp:
         y = max(0, (sh - frame_h) // 2)
         root.geometry(f"{w}x{h}+{x}+{y}")
 
+    def _center_toplevel(self, win: tk.Toplevel, width: int = None, height: int = None) -> None:
+        """把弹窗相对主窗口客户区居中，并补偿标题栏/边框偏移，map 后再校准一次。
+
+        只给宽高、不显式给坐标的 Toplevel 会落在屏幕左上角；统一走这里摆位。
+        geometry 的 +x+y 是窗口外框，而 winfo_rootx/rooty 返回客户区，两者差标题栏
+        与边框，先按客户区中心摆一次再回退这个差值；窗口未 map 时量不到偏移，
+        因此再用 after(20) 校准一次。
+        """
+        root = self.root
+        if width and height:
+            win.geometry(f"{width}x{height}")
+        win.update_idletasks()
+        sw, sh = win.winfo_screenwidth(), win.winfo_screenheight()
+        w = win.winfo_width() or width or 400
+        h = win.winfo_height() or height or 300
+        try:
+            pw, ph = root.winfo_width(), root.winfo_height()
+            px, py = root.winfo_rootx(), root.winfo_rooty()
+        except tk.TclError:
+            pw, ph, px, py = sw, sh, 0, 0
+        if pw <= 1 or ph <= 1:
+            pw, ph, px, py = sw, sh, 0, 0
+        x, y = px + (pw - w) // 2, py + (ph - h) // 2
+        win.geometry(f"{w}x{h}+{x}+{y}")
+        win.update_idletasks()
+        try:
+            dx, dy = win.winfo_rootx() - x, win.winfo_rooty() - y
+        except tk.TclError:
+            dx = dy = 0
+        if dx or dy:
+            x, y = x - dx, y - dy
+        x = max(0, min(x, max(0, sw - w)))
+        y = max(0, min(y, max(0, sh - h)))
+        win.geometry(f"{w}x{h}+{x}+{y}")
+
+        def _fine_tune() -> None:
+            try:
+                if not win.winfo_exists():
+                    return
+                cx, cy, gm = win.winfo_rootx(), win.winfo_rooty(), win.wm_geometry()
+            except tk.TclError:
+                return
+            tx, ty = px + (pw - w) // 2, py + (ph - h) // 2
+            ddx, ddy = cx - tx, cy - ty
+            if abs(ddx) <= 2 and abs(ddy) <= 2:
+                return
+            parts = gm.replace("x", "+").split("+")
+            if len(parts) != 4:
+                return
+            gx, gy = int(parts[2]), int(parts[3])
+            win.geometry(f"{w}x{h}+{max(0, gx - ddx)}+{max(0, gy - ddy)}")
+
+        win.after(20, _fine_tune)
+
     def _build_ui(self) -> None:
         """VSCode 风格：菜单栏 / 工具条 / 工作区 / 状态栏；配置收进设置对话框。"""
         # 配色由 _apply_theme() 统一设置，这里只处理菜单。
@@ -984,12 +1038,7 @@ class VideoMergerApp:
     def open_settings(self) -> None:
         win = self.settings_win
         win.deiconify()
-        win.update_idletasks()
-        # 设置窗相对主窗口居中，避免贴边或遮挡列表。
-        w, h = win.winfo_width(), win.winfo_height()
-        px, py = self.root.winfo_x(), self.root.winfo_y()
-        pw, ph = self.root.winfo_width(), self.root.winfo_height()
-        win.geometry(f"+{px + max(0, (pw - w) // 2)}+{py + max(0, (ph - h) // 2)}")
+        self._center_toplevel(win)
         win.lift()
         try:
             win.grab_set()
@@ -1588,11 +1637,7 @@ class VideoMergerApp:
         ).pack(side=tk.RIGHT, padx=(0, 8))
         ttk.Button(btn_row, text="清除裁剪", command=use_whole, width=10).pack(side=tk.RIGHT, padx=(0, 8))
 
-        win.update_idletasks()
-        w, h = win.winfo_width(), win.winfo_height()
-        px, py = self.root.winfo_x(), self.root.winfo_y()
-        pw, ph = self.root.winfo_width(), self.root.winfo_height()
-        win.geometry(f"+{px + max(0, (pw - w) // 2)}+{py + max(0, (ph - h) // 2)}")
+        self._center_toplevel(win)
         start_entry.focus_set()
         try:
             win.grab_set()
@@ -1995,11 +2040,7 @@ class VideoMergerApp:
             btn_row, text="开始替换", command=confirm, style="Accent.TButton", width=11,
         ).pack(side=tk.RIGHT, padx=(0, 8))
 
-        win.update_idletasks()
-        w, h = win.winfo_width(), win.winfo_height()
-        px, py = self.root.winfo_x(), self.root.winfo_y()
-        pw, ph = self.root.winfo_width(), self.root.winfo_height()
-        win.geometry(f"+{px + max(0, (pw - w) // 2)}+{py + max(0, (ph - h) // 2)}")
+        self._center_toplevel(win)
         try:
             win.grab_set()
         except tk.TclError:
@@ -2442,7 +2483,7 @@ class VideoMergerApp:
         self.screenshot_win = win
         win.title("封面 / 截图抽取 · 视频无损合并")
         win.transient(self.root)
-        win.geometry("700x500")
+        self._center_toplevel(win, 700, 500)
         body = ttk.Frame(win, padding=(14, 12))
         body.pack(fill=tk.BOTH, expand=True)
         ttk.Label(body, text="封面 / 截图抽取", style="Title.TLabel").pack(anchor=tk.W)
@@ -2627,7 +2668,7 @@ class VideoMergerApp:
         self.remux_win = win
         win.title("容器转封装 · 视频无损合并")
         win.transient(self.root)
-        win.geometry("700x500")
+        self._center_toplevel(win, 700, 500)
         body = ttk.Frame(win, padding=(14, 12))
         body.pack(fill=tk.BOTH, expand=True)
         ttk.Label(body, text="容器转封装", style="Title.TLabel").pack(anchor=tk.W)
@@ -2788,7 +2829,7 @@ class VideoMergerApp:
         self.track_win = win
         win.title("音轨 / 字幕抽取 · 视频无损合并")
         win.transient(self.root)
-        win.geometry("720x520")
+        self._center_toplevel(win, 720, 520)
         body = ttk.Frame(win, padding=(14, 12))
         body.pack(fill=tk.BOTH, expand=True)
         ttk.Label(body, text="音轨 / 字幕抽取", style="Title.TLabel").pack(anchor=tk.W)
@@ -4095,11 +4136,7 @@ class VideoMergerApp:
             style="Accent.TButton", width=12,
         ).pack(side=tk.RIGHT, padx=(0, 8))
 
-        win.update_idletasks()
-        w, h = win.winfo_width(), win.winfo_height()
-        px, py = self.root.winfo_x(), self.root.winfo_y()
-        pw, ph = self.root.winfo_width(), self.root.winfo_height()
-        win.geometry(f"+{px + max(0, (pw - w) // 2)}+{py + max(0, (ph - h) // 2)}")
+        self._center_toplevel(win)
         win.grab_set()
         self.root.wait_window(win)
         return result["ok"]
@@ -6322,7 +6359,7 @@ class VideoMergerApp:
         self.regularize_win = win
         win.title("批量规整文件名 · 视频无损合并")
         win.transient(self.root)
-        win.geometry("760x460")
+        self._center_toplevel(win, 760, 460)
         body = ttk.Frame(win, padding=(14, 12))
         body.pack(fill=tk.BOTH, expand=True)
         ttk.Label(body, text="批量规整文件名", style="Title.TLabel").pack(anchor=tk.W)
@@ -6438,7 +6475,7 @@ class VideoMergerApp:
         self.name_preview_win = win
         win.title("命名预览 · 视频无损合并")
         win.transient(self.root)
-        win.geometry("820x460")
+        self._center_toplevel(win, 820, 460)
         body = ttk.Frame(win, padding=(14, 12))
         body.pack(fill=tk.BOTH, expand=True)
         ttk.Label(body, text="命名预览", style="Title.TLabel").pack(anchor=tk.W)
@@ -6517,7 +6554,7 @@ class VideoMergerApp:
         self.history_win = win
         win.title("历史记录 · 视频无损合并")
         win.transient(self.root)
-        win.geometry("920x540")
+        self._center_toplevel(win, 920, 540)
         body = ttk.Frame(win, padding=(14, 12))
         body.pack(fill=tk.BOTH, expand=True)
         ttk.Label(body, text="历史记录", style="Title.TLabel").pack(anchor=tk.W)
