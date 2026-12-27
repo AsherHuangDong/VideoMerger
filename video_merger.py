@@ -44,8 +44,6 @@ from merge_core import (
     build_series_parts,
     build_remux_cmd,
     build_track_extract_cmd,
-    can_stream_copy,
-    canvas_size_for_ratio,
     check_file_health,
     cleanup_stale_temp_files,
     collect_source_gaps,
@@ -53,7 +51,6 @@ from merge_core import (
     delete_files_to_recycle_bin,
     estimate_output,
     expected_output_duration,
-    file_is_still_writing,
     file_signature,
     find_binary,
     group_paths_by_name,
@@ -61,7 +58,6 @@ from merge_core import (
     make_temp_path,
     natural_cmp,
     natural_cmp_paths,
-    natural_key,
     needs_reencode,
     normalize_timescales,
     parse_canvas_ratio,
@@ -73,6 +69,7 @@ from merge_core import (
     track_extract_extension,
     prepare_selective,
     probe,
+    record_exception,
     REMUX_TARGETS,
     probe_chapters,
     read_log_tail,
@@ -95,7 +92,7 @@ from merge_core import (
 )
 
 from merger.constants import (
-    BASE_DIR, CONFIG_PATH, TASKS_PATH, ICON_PATH, FILE_PATTERNS,
+    BASE_DIR, TASKS_PATH, ICON_PATH, FILE_PATTERNS,
     MAX_SAVED_TASKS, CANVAS_RATIO_CHOICES,
 )
 from merger.utils import (
@@ -2610,6 +2607,7 @@ class VideoMergerApp:
                             win.after(0, lambda p=p: result_tree.item(
                                 str(p["index"]), tags=["bad"]))
                     except Exception as exc:  # noqa: BLE001
+                        record_exception(exc, f"批量导出 {Path(out).name}")
                         failures.append(f"{Path(out).name}: {exc}")
                         win.after(0, lambda p=p: result_tree.item(
                             str(p["index"]), tags=["bad"]))
@@ -2769,6 +2767,7 @@ class VideoMergerApp:
                             win.after(0, lambda p=p: result_tree.item(
                                 str(p["index"]), tags=["bad"]))
                     except Exception as exc:  # noqa: BLE001
+                        record_exception(exc, f"批量导出 {Path(out).name}")
                         failures.append(f"{Path(out).name}: {exc}")
                         win.after(0, lambda p=p: result_tree.item(
                             str(p["index"]), tags=["bad"]))
@@ -2949,6 +2948,7 @@ class VideoMergerApp:
                             win.after(0, lambda p=p: result_tree.item(
                                 str(p["index"]), tags=["bad"]))
                     except Exception as exc:  # noqa: BLE001
+                        record_exception(exc, f"批量导出 {Path(out).name}")
                         failures.append(f"{Path(out).name}: {exc}")
                         win.after(0, lambda p=p: result_tree.item(
                             str(p["index"]), tags=["bad"]))
@@ -3918,7 +3918,8 @@ class VideoMergerApp:
             rc, _ = run_ffmpeg_step(cmd)
             if rc == 0 and out.is_file():
                 return str(out)
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
+            record_exception(exc, f"缩略图 {Path(src).name}")
             return None
         return None
 
@@ -4205,12 +4206,14 @@ class VideoMergerApp:
                         ),
                     )
                 except Exception as exc:  # noqa: BLE001
+                    record_exception(exc, f"等待就绪 {Path(path).name}")
                     return path, None, str(exc), None
                 if not report.ok:
                     return path, None, report.detail, report
             try:
                 info = probe(path, ffprobe)
             except Exception as exc:  # noqa: BLE001
+                record_exception(exc, f"探测 {Path(path).name}")
                 text = str(exc)
                 lowered = text.lower()
                 detail = ""
@@ -6813,6 +6816,7 @@ class VideoMergerApp:
             task.effective_duration or task.expected_duration,
             task.effective_frames or task.expected_frames,
             expected_audio, task.source_gaps,
+            ffmpeg=task.ffmpeg,
         )
 
     def _auto_delete_sources(self, task: MergeTask, verified: bool) -> None:
@@ -6969,13 +6973,17 @@ class VideoMergerApp:
 
     def on_prepare_error(self, exc: Exception, temps: list[str], task: MergeTask | None = None) -> None:
         self._cleanup_temps(temps)
+        log_ref = record_exception(exc, f"任务 {task.label if task else '单任务'}")
+        detail = str(exc)
+        if log_ref:
+            detail = f"{detail}（详细日志：{log_ref}）"
         if task is not None and (task.abandoned or self.queue_running or not task.via_single):
             if task.abandoned:
                 # 队列被停掉时，这个任务可能只写了一半，产物要删掉。
                 self._delete_partial_output(task.output)
                 return
             task.status = "失败"
-            task.error = str(exc)
+            task.error = detail
             task.started = False
             self._delete_partial_output(task.output)
             self._update_task_row(task)
@@ -6985,7 +6993,7 @@ class VideoMergerApp:
             return
         if task is not None:
             task.status = "失败"
-            task.error = str(exc)
+            task.error = detail
             task.started = False
             self._update_task_row(task)
             self._save_tasks()
@@ -7070,6 +7078,7 @@ class VideoMergerApp:
             verified, detail = verify_output(
                 output, ffprobe, expected_duration, expected_frames,
                 expected_audio_duration, source_gaps,
+                ffmpeg=self.ffmpeg_var.get(),
             ) if ffprobe else (False, "未找到 ffprobe，跳过自检")
             self.append_log(detail)
             self.status_var.set("合并完成" if verified else "合并完成（自检异常）")

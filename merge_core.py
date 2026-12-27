@@ -5,7 +5,6 @@ from __future__ import annotations
 import ctypes
 import functools
 import json
-import math
 import os
 import re
 import shutil
@@ -13,6 +12,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import traceback
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
@@ -177,6 +177,58 @@ class MergeCancelled(Exception):
     """Raised when the user cancels a merge while a helper step is running."""
 
 
+def error_log_dir() -> Path:
+    """目录：被吞异常的完整 traceback 落盘处（独立于可被清理的临时件）。"""
+    folder = Path(tempfile.gettempdir()) / "videomerger_errors"
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        pass
+    return folder
+
+
+def record_exception(exc: BaseException, context: str = "") -> str:
+    """把原始 traceback 写到错误日志目录，返回日志路径；落盘失败返回空串。
+
+    界面/队列只保留可读结论（``str(exc)``），完整堆栈留在这里供排查——
+    宽兜底若连栈一起丢，线上报错就只剩一句无法定位的消息。
+    """
+    try:
+        stamp = time.strftime("%Y%m%d_%H%M%S")
+        path = error_log_dir() / f"error_{stamp}_{os.getpid()}.log"
+        body = [
+            f"context: {context}",
+            f"type: {type(exc).__name__}",
+            f"message: {exc}",
+            "",
+            "".join(traceback.format_exception(type(exc), exc, exc.__traceback__)),
+        ]
+        path.write_text("\n".join(body), encoding="utf-8", errors="replace")
+        return str(path)
+    except OSError:
+        return ""
+
+
+def record_step_failure(cmd: list[str], returncode: int, stderr: str = "") -> None:
+    """helper 步骤非零退出时，把命令行/退出码/stderr 尾部追加到步骤日志。
+
+    与主合并的 stderr 日志互补：裁剪、单独重编码、统一时间基这些内部步骤
+    原先只把 stderr 尾部拼进失败消息，命令行没留下，事后对不上参数。
+    """
+    try:
+        path = error_log_dir() / f"steps_{os.getpid()}.log"
+        stamp = time.strftime("%Y-%m-%d %H:%M:%S")
+        tail = (stderr or "").strip()[-500:]
+        with path.open("a", encoding="utf-8", errors="replace") as handle:
+            handle.write(f"[{stamp}] 退出码 {returncode}\n")
+            handle.write("命令：" + " ".join(cmd) + "\n")
+            if tail:
+                handle.write("stderr：" + tail + "\n")
+            handle.write("-" * 60 + "\n")
+    except OSError:
+        pass
+
+
 def _pid_alive(pid: int) -> bool:
     """True when a process with this PID is still running.
 
@@ -316,6 +368,21 @@ def cleanup_stale_temp_files(extra_dirs: Optional[list[str]] = None) -> tuple[in
             freed += size_of(entry)
             shutil.rmtree(entry, ignore_errors=True)
             removed += 1
+
+    # 错误/步骤日志是有意保留供排查的，不按临时件清，但超过 7 天的旧日志
+    # 顺手回收，避免长期累积占盘。
+    try:
+        old_cutoff = time.time() - 7 * 86400
+        for entry in error_log_dir().iterdir():
+            if not entry.is_file():
+                continue
+            try:
+                if entry.stat().st_mtime < old_cutoff:
+                    entry.unlink(missing_ok=True)
+            except OSError:
+                pass
+    except OSError:
+        pass
     return removed, freed
 
 
@@ -436,7 +503,10 @@ def run_ffmpeg_step(
                     _terminate_process(process)
                     return -1, "已取消"
         errfile.seek(0)
-        return returncode, errfile.read()
+        stderr = errfile.read()
+        if returncode != 0:
+            record_step_failure(cmd, returncode, stderr)
+        return returncode, stderr
 
 
 def _clean_base(text: str) -> str:
@@ -1242,6 +1312,35 @@ def count_video_packets(path: str, ffprobe: str) -> int:
     return 0
 
 
+def decode_error_count(path: str, ffmpeg: Optional[str],
+                       timeout: float = 180.0) -> int:
+    """逐包解码成片，统计 stderr 里的错误行数。
+
+    包数/尾部预检看不出花屏、损坏 NAL、坏帧这类问题——它们帧数可能还在、
+    尾部也读得到，但解码时才报错。这里用 ``-f null`` 走一遍纯解码（不编码、
+    不落盘），错误量级远小于一次重编码。
+
+    返回错误行数；ffmpeg 不可用、调用失败或超时返回 ``-1``（调用方据此跳过
+    这项校验，不把"工具跑不动"误判成片坏掉）。
+    """
+    if not ffmpeg or not Path(ffmpeg).exists():
+        return -1
+    if not Path(path).exists():
+        return -1
+    cmd = [
+        ffmpeg, "-v", "error", "-nostdin", "-hide_banner",
+        "-i", path, "-f", "null", "-",
+    ]
+    try:
+        result = subprocess.run(
+            cmd, capture_output=True, text=True, encoding="utf-8",
+            errors="replace", timeout=timeout, creationflags=no_window_flags(),
+        )
+    except (OSError, subprocess.SubprocessError, subprocess.TimeoutExpired):
+        return -1
+    return len([ln for ln in (result.stderr or "").splitlines() if ln.strip()])
+
+
 def file_size(path: str) -> int:
     """取文件大小；取不到返回 -1。"""
     try:
@@ -1502,6 +1601,7 @@ def check_file_health(path: str, ffprobe: str, deep: bool = False,
         try:
             info = probe(path, ffprobe, retries=retries)
         except Exception as exc:  # noqa: BLE001
+            record_exception(exc, f"体检探测 {Path(path).name}")
             text = str(exc)
             lowered = text.lower()
             if "moov atom not found" in lowered or "moov atom" in lowered:
@@ -2732,6 +2832,9 @@ def verify_output(
     expected_frames: int,
     expected_audio_duration: float = 0.0,
     source_gaps: Optional[list[tuple[str, int, float]]] = None,
+    ffmpeg: Optional[str] = None,
+    check_decode: bool = False,
+    decode_error_threshold: int = 5,
 ) -> tuple[bool, str]:
     """Verify muxed result against the source plan.
 
@@ -2751,6 +2854,7 @@ def verify_output(
     try:
         info = probe(output, ffprobe)
     except Exception as exc:  # noqa: BLE001
+        record_exception(exc, f"成片自检探测 {Path(output).name}")
         return False, f"输出探测失败：{exc}"
     video_duration = info.video_duration or info.duration
     duration_delta = abs(video_duration - expected_duration)
@@ -2767,6 +2871,17 @@ def verify_output(
         )
     if not info.video_codec:
         problems.append("输出缺少视频流")
+    elif video_duration > 0 and info.frame_count <= 0 and info.real_frame_count <= 0:
+        # 有视频流、有时长，但容器不报帧数且逐包也读不到帧：内容可能为空。
+        notes.append("成片声明了视频时长，但探测不到有效帧，请人工打开确认")
+    if check_decode and ffmpeg:
+        decode_errors = decode_error_count(output, ffmpeg)
+        if decode_errors < 0:
+            notes.append("ffmpeg 不可用，跳过重解码坏帧校验")
+        elif decode_errors > decode_error_threshold:
+            problems.append(
+                f"解码检出 {decode_errors} 处错误（可能存在坏帧/花屏）"
+            )
     if expected_audio_duration > 0 and info.audio_codec:
         audio_delta = abs((info.audio_duration or 0.0) - expected_audio_duration)
         if audio_delta > 2.0:
@@ -3085,6 +3200,10 @@ def run_merge(
     appeared to do nothing for minutes.
     """
     with open(log_path, "w", encoding="utf-8", errors="replace") as log:
+        # 先把实际执行的命令行落进日志：事后排查时 ffmpeg stderr 脱离命令
+        # 上下文无法复现，光看报错片段对不上参数。
+        log.write("### 命令行\n" + " ".join(cmd) + "\n\n")
+        log.flush()
         process = subprocess.Popen(
             cmd, stdout=subprocess.PIPE, stderr=log,
             text=True, encoding="utf-8", errors="replace",
@@ -3157,6 +3276,8 @@ def run_merge(
 
         thread.join(timeout=2)
         return_code = process.wait()
+        log.write(f"\n### 退出码 {return_code}\n")
+        log.flush()
     if return_code != 0:
         return False, read_log_tail(log_path)
     return True, "合并完成"

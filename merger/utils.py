@@ -3,7 +3,6 @@
 import csv
 import io
 import re
-import time
 from pathlib import Path
 
 from merger.constants import CANVAS_RATIO_CHOICES

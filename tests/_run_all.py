@@ -9,6 +9,10 @@ DIR = Path(r"D:\tools\VideoMerger")
 FILES = [
     "test_trim.py", "test_unify_canvas.py", "test_seam_timeline.py",
     "test_concat_duration.py",
+    "test_verify_decode.py",
+    "test_error_logging.py",
+    "test_command_logging.py",
+    "test_boundary_matrix.py",
     "test_canvas_ratio.py", "test_fps_timescale.py",
     "test_range_merge.py", "test_single_file.py", "test_replace.py",
     "test_queue_features.py", "test_history_output_ui.py", "test_history_filter.py",
@@ -23,6 +27,17 @@ FILES = [
 ]
 log = DIR / "tests" / "_all_tests.log"
 lines = []
+
+# 静态门禁先行：源码编译/解析不过就不必跑功能用例。
+static = subprocess.run([PY, str(DIR / "tests" / "_static_check.py")],
+                         capture_output=True, text=True, errors="replace", cwd=str(DIR))
+static_out = (static.stdout or "") + (static.stderr or "")
+lines.append(f"===== _static_check.py rc={static.returncode}\n{static_out.strip()}")
+if static.returncode != 0:
+    log.write_text("\n\n".join(lines), encoding="utf-8")
+    print("静态门禁未通过，终止回归")
+    sys.exit(1)
+
 for name in FILES:
     path = DIR / "tests" / name
     if not path.exists():
