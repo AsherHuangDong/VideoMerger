@@ -81,6 +81,7 @@ from merge_core import (
     select_base_spec,
     select_h264_spec,
     select_mergeable_paths,
+    drift_report,
     review_seams,
     transfer_file_with_progress,
     trim_range,
@@ -6824,6 +6825,9 @@ class VideoMergerApp:
             review = review_seams(str(output), infos, task.ffmpeg, ffprobe)
             if review.get("message"):
                 detail = f"{detail}  ⚠ {review['message']}"
+            drift = drift_report(infos)
+            if drift:
+                detail = f"{detail}  ⚠ {drift}"
         except Exception as exc:  # noqa: BLE001 - 复核异常不影响主自检结论
             record_exception(exc, "接缝复核")
         return verified, detail

@@ -2686,6 +2686,74 @@ def review_seams(
     return result
 
 
+# ---------------------------------------------------------------- 音画漂移定位
+
+# 单段音画时长差超过此值（秒）即标可疑；段级口径比整片自检更敏感。
+DRIFT_SEGMENT_THRESHOLD = 0.5
+
+
+def segment_av_drift(
+    infos: list[MediaInfo], threshold: float = DRIFT_SEGMENT_THRESHOLD,
+) -> dict:
+    """逐段核算音画时长差与累计偏移，定位音画不齐最严重的段。
+
+    纯基于源片探测数据：每段 ``av_delta = 音频时长 - 视频时长``，
+    ``cumulative`` 为到该段结束时音频累计与视频累计的差。无音频段不计差额。
+    返回 ``segments / worst / max_cumulative / suspicious``。
+    """
+    segments: list[dict] = []
+    cumulative_v = 0.0
+    cumulative_a = 0.0
+    worst: Optional[dict] = None
+    for index, info in enumerate(infos):
+        video = info.real_duration
+        has_audio = bool(info.audio_codec)
+        audio = info.real_audio_duration if has_audio else 0.0
+        cumulative_v += video
+        cumulative_a += audio if has_audio else video
+        delta = (audio - video) if has_audio else 0.0
+        entry: dict[str, object] = {
+            "index": index + 1,
+            "name": Path(info.path).name,
+            "video": round(video, 3),
+            "audio": round(audio, 3),
+            "av_delta": round(delta, 3),
+            "cumulative": round(cumulative_a - cumulative_v, 3),
+            "suspicious": bool(has_audio and abs(delta) > threshold),
+        }
+        segments.append(entry)
+        if worst is None or abs(delta) > abs(float(worst["av_delta"])):
+            worst = entry
+    suspicious = [item for item in segments if item["suspicious"]]
+    max_cumulative = max((float(item["cumulative"]) for item in segments), default=0.0)
+    return {
+        "segments": segments,
+        "worst": worst,
+        "max_cumulative": round(max_cumulative, 3),
+        "suspicious": suspicious,
+    }
+
+
+def drift_report(infos: list[MediaInfo], threshold: float = DRIFT_SEGMENT_THRESHOLD) -> str:
+    """生成可读的逐段音画漂移报告；无素材或无可疑段时返回空串。"""
+    if not infos:
+        return ""
+    report = segment_av_drift(infos, threshold)
+    suspicious = report["suspicious"]
+    if not suspicious:
+        return ""
+    worst = report["worst"]
+    parts = [f"检出 {len(suspicious)} 段音画时长不齐"]
+    if worst:
+        parts.append(
+            f"最差为第 {worst['index']} 段（{worst['name']}，"
+            f"音画差 {float(worst['av_delta']):+.2f} 秒）"
+        )
+    if abs(report["max_cumulative"]) > threshold:
+        parts.append(f"累计偏移 {report['max_cumulative']:+.2f} 秒")
+    return "，".join(parts)
+
+
 def build_chapter_list(
     infos: list[MediaInfo],
     names: Optional[list[str]] = None,
