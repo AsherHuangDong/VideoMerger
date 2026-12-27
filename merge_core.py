@@ -2528,6 +2528,164 @@ def verify_output(
     )
 
 
+# ---------------------------------------------------------------- 接缝复核
+
+# 判据尺度均为 0~255（RGB 亮度/色差）。
+SEAM_BLACK_LUMA = 10.0   # 接缝一侧平均亮度低于此值，判为黑帧
+SEAM_DUP_DIFF = 0.5      # 相邻帧像素均方差低于此值，判为近乎重复（仅提示）
+
+
+def seam_cut_points(durations: list[float]) -> list[float]:
+    """按各段视频时长累加，返回成片内每个接缝的时刻（秒）。
+
+    ``durations`` 为各段成片内时长；n 段素材有 n-1 个接缝。
+    """
+    points: list[float] = []
+    acc = 0.0
+    for duration in durations[:-1]:
+        acc += max(0.0, duration)
+        points.append(acc)
+    return points
+
+
+def _frame_luma(pixels: bytes, width: int, height: int) -> float:
+    """RGB24 帧的平均亮度（Rec.601 近似）；数据不足时返回 0。"""
+    pixels_per_frame = width * height
+    if width <= 0 or height <= 0 or len(pixels) < pixels_per_frame * 3:
+        return 0.0
+    total = 0.0
+    for i in range(pixels_per_frame):
+        r = pixels[i * 3]
+        g = pixels[i * 3 + 1]
+        b = pixels[i * 3 + 2]
+        total += 0.299 * r + 0.587 * g + 0.114 * b
+    return total / pixels_per_frame
+
+
+def _frame_diff_rms(left: bytes, right: bytes, width: int, height: int) -> float:
+    """两帧 RGB 逐像素均方差（0~255）；数据不足时返回 0。"""
+    pixels_per_frame = width * height
+    if len(left) < pixels_per_frame * 3 or len(right) < pixels_per_frame * 3:
+        return 0.0
+    square = 0.0
+    channel_count = pixels_per_frame * 3
+    for i in range(channel_count):
+        delta = left[i] - right[i]
+        square += delta * delta
+    return (square / channel_count) ** 0.5
+
+
+def _grab_frame_raw(
+    path: str, seek: float, width: int, height: int,
+    ffmpeg: Optional[str], timeout: float = 15.0,
+) -> Optional[bytes]:
+    """抽单帧为 RGB24 原始像素；ffmpeg 不可用/失败/超时返回 None（不误判）。"""
+    if not ffmpeg or not Path(ffmpeg).is_file():
+        return None
+    want = width * height * 3
+    cmd = [
+        ffmpeg, "-y", "-loglevel", "error", "-nostdin",
+        "-ss", f"{max(0.0, seek):.3f}", "-i", path,
+        "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-",
+    ]
+    try:
+        proc = subprocess.run(
+            cmd, capture_output=True, timeout=timeout,
+            creationflags=no_window_flags(),
+        )
+    except (subprocess.TimeoutExpired, OSError):
+        return None
+    if proc.returncode != 0:
+        return None
+    data = proc.stdout
+    if len(data) < want:
+        return None
+    return data[:want]
+
+
+def review_seams(
+    output: str,
+    infos: list[MediaInfo],
+    ffmpeg: Optional[str],
+    ffprobe: str,
+    window: float = 0.12,
+) -> dict:
+    """逐接缝抽帧复核成片画面连续性，不改动既有自检的通过/失败判定。
+
+    返回 ``{"ok", "skipped", "seams", "message"}``：
+
+    - ``seams``：逐接缝记录 ``index / at / left / right / issues /
+      luma_left / luma_right / diff``；``issues`` 为判读结论列表。
+    - 黑帧、抽帧失败记为可疑项；前后帧近乎重复仅作提示。画面突变/花屏
+      需要内容级判据，首轮只透出两侧亮度与帧差指标，不擅自判坏。
+    - ``skipped`` 非空表示本次未做复核及原因。
+    """
+    result: dict[str, object] = {"ok": True, "skipped": "", "seams": [], "message": ""}
+    if not ffmpeg or not Path(ffmpeg).is_file():
+        result["skipped"] = "ffmpeg 不可用，跳过接缝复核"
+        return result
+    if not infos or len(infos) < 2:
+        result["skipped"] = "单段素材，无接缝"
+        return result
+    try:
+        info = probe(output, ffprobe)
+    except Exception as exc:  # noqa: BLE001
+        record_exception(exc, f"接缝复核探测 {Path(output).name}")
+        result["skipped"] = f"探测失败：{exc}"
+        return result
+    width, height = info.width, info.height
+    if not width or not height:
+        result["skipped"] = "读不到画面尺寸，跳过接缝复核"
+        return result
+
+    durations = [max(0.0, (item.video_duration or item.duration or 0.0)) for item in infos]
+    points = seam_cut_points(durations)
+    half = max(0.03, min(window, min(durations) / 2 if durations else window))
+
+    seams: list[dict] = []
+    suspicious: list[dict] = []
+    for index, at in enumerate(points):
+        left_name = Path(infos[index].path).name
+        right_name = Path(infos[index + 1].path).name
+        prev = _grab_frame_raw(output, at - half, width, height, ffmpeg)
+        nxt = _grab_frame_raw(output, at + half, width, height, ffmpeg)
+        entry: dict[str, object] = {
+            "index": index + 1, "at": round(at, 3),
+            "left": left_name, "right": right_name,
+            "issues": [], "luma_left": None, "luma_right": None, "diff": None,
+        }
+        if prev is None or nxt is None:
+            entry["issues"] = ["接缝处抽帧失败，未能判定"]
+            seams.append(entry)
+            suspicious.append(entry)
+            continue
+        luma_left = _frame_luma(prev, width, height)
+        luma_right = _frame_luma(nxt, width, height)
+        diff = _frame_diff_rms(prev, nxt, width, height)
+        entry["luma_left"] = round(luma_left, 1)
+        entry["luma_right"] = round(luma_right, 1)
+        entry["diff"] = round(diff, 1)
+        issues: list[str] = []
+        if luma_left < SEAM_BLACK_LUMA or luma_right < SEAM_BLACK_LUMA:
+            issues.append("接缝处出现黑帧")
+        if diff <= SEAM_DUP_DIFF:
+            issues.append("接缝前后帧近乎重复（提示，需人工确认）")
+        entry["issues"] = issues
+        seams.append(entry)
+        if any("黑帧" in item for item in issues):
+            suspicious.append(entry)
+
+    result["seams"] = seams
+    if suspicious:
+        names = "、".join(f"第 {item['index']} 处" for item in suspicious[:6])
+        result["message"] = (
+            f"检出 {len(suspicious)} 处可疑接缝（{names}），建议人工打开确认"
+        )
+    elif seams:
+        result["message"] = f"已复核 {len(seams)} 处接缝，未发现黑帧/缺帧"
+    return result
+
+
 def build_chapter_list(
     infos: list[MediaInfo],
     names: Optional[list[str]] = None,

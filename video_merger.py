@@ -81,6 +81,7 @@ from merge_core import (
     select_base_spec,
     select_h264_spec,
     select_mergeable_paths,
+    review_seams,
     transfer_file_with_progress,
     trim_range,
     trim_segments,
@@ -6811,13 +6812,21 @@ class VideoMergerApp:
             )
         except Exception:  # noqa: BLE001 - 自检不因为估算失败而中断
             expected_audio = 0.0
-        return verify_output(
+        verified, detail = verify_output(
             str(output), ffprobe,
             task.effective_duration or task.expected_duration,
             task.effective_frames or task.expected_frames,
             expected_audio, task.source_gaps,
             ffmpeg=task.ffmpeg,
         )
+        # 接缝复核：附加在自检结论之后，只提示可疑接缝，不翻转通过/失败判定。
+        try:
+            review = review_seams(str(output), infos, task.ffmpeg, ffprobe)
+            if review.get("message"):
+                detail = f"{detail}  ⚠ {review['message']}"
+        except Exception as exc:  # noqa: BLE001 - 复核异常不影响主自检结论
+            record_exception(exc, "接缝复核")
+        return verified, detail
 
     def _auto_delete_sources(self, task: MergeTask, verified: bool) -> None:
         """自检通过后，把这次合并用过的素材删掉（移到回收站）。
