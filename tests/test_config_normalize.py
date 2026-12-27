@@ -63,6 +63,6 @@ strs = normalize_config({"output_dir": 12345})
 check("字符串键强转", strs["output_dir"], "12345")
 
 # 合法模式集合自洽
-check("模式集合", tuple(MODE_CHOICES), ("lossless", "h264", "playlist"))
+check("模式集合", tuple(MODE_CHOICES), ("lossless", "h264", "h265", "av1", "playlist"))
 
 print("配置归一化测试全部通过")

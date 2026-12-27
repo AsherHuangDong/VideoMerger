@@ -68,3 +68,5 @@ class MergeTask:
     trim_drift: str = ""
     # 不参与自动删除的素材路径（如复用的片头/片尾模板，删除后下次还要用）
     protected_paths: list[str] = field(default_factory=list)
+    # 成片容器元数据标签（title/artist/comment/date），空字典=不写标签
+    metadata: dict = field(default_factory=dict)

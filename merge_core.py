@@ -1622,21 +1622,22 @@ def select_base_spec(
     return base
 
 
-def select_h264_spec(infos: list[MediaInfo], canvas_ratio: str = "auto") -> dict:
-    """Build the target spec for the H264 re-encode mode.
+def select_encode_spec(
+    infos: list[MediaInfo], codec: str = "h264", canvas_ratio: str = "auto",
+) -> dict:
+    """Build the target spec for a forced re-encode mode (H264 / H265 / AV1).
 
-    The H264 mode always produces H264, so the codec is forced instead of
-    following the majority. Every source is letterboxed into one common
-    canvas because a single MP4 track can only carry one picture size;
-    portrait and landscape material is never rotated. The canvas follows
-    the dominant orientation (area-weighted vote) instead of "max width ×
-    max height", which would otherwise turn a mixed batch into 1920×1920.
-    ``canvas_ratio`` lets the user pin a 剪映-style aspect ratio instead.
+    The chosen codec is forced instead of following the majority. Every source
+    is letterboxed into one common canvas because a single output track can
+    only carry one picture size; portrait and landscape material is never
+    rotated. The canvas follows the dominant orientation (area-weighted vote)
+    instead of "max width × max height", which would otherwise turn a mixed
+    batch into 1920×1920. ``canvas_ratio`` pins a 剪映-style aspect ratio.
     """
     valid = [info for info in infos if info.width > 0 and info.height > 0]
     width, height = canvas_size_for_ratio(valid, canvas_ratio)
-    base = {
-        "codec": "h264",
+    return {
+        "codec": codec,
         "fps": 30.0,
         "pix_fmt": "yuv420p",
         # 时间基用 1/90000：1/30 这种粗刻度装不下 60fps，会把时长翻倍
@@ -1645,7 +1646,11 @@ def select_h264_spec(infos: list[MediaInfo], canvas_ratio: str = "auto") -> dict
         "width": width,
         "height": height,
     }
-    return base
+
+
+def select_h264_spec(infos: list[MediaInfo], canvas_ratio: str = "auto") -> dict:
+    """Backward-compatible wrapper: force H264 re-encode."""
+    return select_encode_spec(infos, "h264", canvas_ratio)
 
 
 def needs_reencode(info: MediaInfo, base: dict) -> tuple[bool, str]:
@@ -1822,6 +1827,14 @@ def build_single_reencode_cmd(
             "-g", str(gop), "-keyint_min", str(gop), "-sc_threshold", "0",
             "-x265-params", "repeat-headers=1:aud=1:keyint=" + str(gop)
             + ":min-keyint=" + str(gop) + ":scenecut=0",
+        ])
+    elif target_codec == "av1":
+        # SVT-AV1 是本机可用的 CPU AV1 编码器（libaom 慢、rav1e 不稳）。
+        # preset 8 折中速度/质量；CRF 控制质量，关键帧间隔跟随 GOP。
+        cmd.extend([
+            "-c:v", "libsvtav1", "-preset", "8", "-crf", str(crf),
+            "-g", str(gop), "-keyint_min", str(gop), "-sc_threshold", "0",
+            "-svtav1-params", f"keyint={gop}:min-keyint={gop}:scenecut=0",
         ])
     elif use_nvenc:
         quality = max(16, min(28, crf + 4))
@@ -2332,6 +2345,53 @@ def audio_params_match(infos: list[MediaInfo]) -> bool:
         and i.channels == first.channels
         for i in audio[1:]
     )
+
+
+# 成片可写入的容器元数据标签（MP4/MKV/MOV 通用）。date 为拍摄/制作日期，
+# comment 留给合并备注（来源段数、工具链等）；artist 为创作者/作者。
+METADATA_KEYS = ("title", "artist", "comment", "date")
+_METADATA_MAXLEN = {"title": 120, "artist": 80, "comment": 500, "date": 40}
+
+
+def normalize_metadata(meta: dict | None) -> dict:
+    """收敛成片元数据：只保留合法标签、去首尾空白、丢弃空值与超长截断。
+
+    非法键（或非字典输入）一律忽略，避免把脏参数塞进 ffmpeg 命令行。
+    """
+    out: dict[str, str] = {}
+    if not isinstance(meta, dict):
+        return out
+    for key in METADATA_KEYS:
+        value = meta.get(key)
+        if value is None:
+            continue
+        text = str(value).strip()
+        if not text:
+            continue
+        out[key] = text[:_METADATA_MAXLEN.get(key, 200)]
+    return out
+
+
+def build_metadata_args(meta: dict | None) -> list[str]:
+    """生成 ``-metadata key=value`` 命令参数；无有效标签时返回空列表。"""
+    args: list[str] = []
+    for key, value in normalize_metadata(meta).items():
+        args.extend(["-metadata", f"{key}={value}"])
+    return args
+
+
+def apply_metadata(cmd: list[str], meta: dict | None) -> list[str]:
+    """把 ``-metadata`` 段插到输出文件（命令末项）之前，返回新命令列表。
+
+    ffmpeg 的输出文件必须是命令最后一项，元数据选项只能放在它之前；
+    无有效标签时原样返回，不改动命令。
+    """
+    args = build_metadata_args(meta)
+    if not args or not cmd:
+        return list(cmd)
+    cmd = list(cmd)
+    cmd[-1:-1] = args
+    return cmd
 
 
 def build_copy_cmd(output: str, ffmpeg: str, list_path: str) -> list[str]:

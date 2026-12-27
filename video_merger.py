@@ -34,6 +34,7 @@ from merge_core import (
     MediaInfo,
     MergeCancelled,
     audio_params_match,
+    apply_metadata,
     build_chapter_list,
     build_copy_cmd,
     build_copy_trim_cmd,
@@ -79,6 +80,7 @@ from merge_core import (
     scan_folder_videos,
     scan_name_candidates,
     select_base_spec,
+    select_encode_spec,
     select_h264_spec,
     select_mergeable_paths,
     drift_report,
@@ -145,6 +147,12 @@ STATUS_TAG_BY_STATUS: dict[str, str] = {
 
 def _status_tag(status: str) -> str:
     return STATUS_TAG_BY_STATUS.get(status, "st_idle")
+
+
+# 强制全量重编码的出片模式：模式值 -> 内核目标编码 / 界面标签。
+REENCODE_MODES = ("h264", "h265", "av1")
+MODE_CODEC = {"h264": "h264", "h265": "hevc", "av1": "av1"}
+MODE_CODEC_LABEL = {"h264": "H264", "h265": "H265", "av1": "AV1"}
 
 if os.name == "nt":
     try:
@@ -608,7 +616,10 @@ class VideoMergerApp:
         bar2 = ttk.Frame(main)
         bar2.grid(row=1, column=0, sticky="ew", pady=(0, 6))
         ttk.Label(bar2, text="合并", style="Hint.TLabel").pack(side=tk.LEFT, padx=(0, 6))
-        for text, value in (("零损失", "lossless"), ("H264 重编码", "h264"), ("播放列表", "playlist")):
+        for text, value in (
+            ("零损失", "lossless"), ("H264", "h264"), ("H265", "h265"),
+            ("AV1", "av1"), ("播放列表", "playlist"),
+        ):
             ttk.Radiobutton(
                 bar2, text=text, variable=self.mode_var, value=value,
                 command=self.update_mode_state,
@@ -1335,15 +1346,15 @@ class VideoMergerApp:
 
     def update_mode_state(self) -> None:
         mode = self.mode_var.get()
-        is_h264 = mode == "h264"
+        is_reencode = mode in REENCODE_MODES
         is_playlist = mode == "playlist"
         busy = getattr(self, "busy", False) and not getattr(self, "queue_running", False)
         active = tk.DISABLED if busy else tk.NORMAL
 
-        self.crf_combo.configure(state=tk.NORMAL if is_h264 and not busy else tk.DISABLED)
-        self.preset_combo.configure(state=tk.NORMAL if is_h264 and not busy else tk.DISABLED)
-        # H264 参数在设置对话框的「编码」页内显隐，与其他页互不影响。
-        if is_h264:
+        self.crf_combo.configure(state=tk.NORMAL if is_reencode and not busy else tk.DISABLED)
+        self.preset_combo.configure(state=tk.NORMAL if is_reencode and not busy else tk.DISABLED)
+        # 重编码参数在设置对话框的「编码」页内显隐，与其他页互不影响。
+        if is_reencode:
             if not self.h264_box.winfo_manager():
                 self.h264_box.pack(fill=tk.X)
         elif self.h264_box.winfo_manager():
@@ -4305,8 +4316,8 @@ class VideoMergerApp:
         grid = ttk.Frame(body)
         grid.pack(fill=tk.X)
         grid.columnconfigure(1, weight=1)
-        if mode == "h264":
-            encode_text = f"全部 {len(infos)} 段重编码为 H264（CRF {crf}）"
+        if mode in REENCODE_MODES:
+            encode_text = f"全部 {len(infos)} 段重编码为 {MODE_CODEC_LABEL[mode]}（CRF {crf}）"
         else:
             encode_text = f"{len(infos) - len(reencoded)} 段零损失 / {len(reencoded)} 段重编码"
         rows = [
@@ -4854,11 +4865,13 @@ class VideoMergerApp:
                     f"检测到 {len(trailing)} 个视频的容器时长长于画面时长（累计 {extra:.1f} 秒），"
                     "已按画面时长定位拼接点，避免多出空白和拖动卡顿。"
                 )
-        elif mode == "h264":
-            base_spec = select_h264_spec(ordered_infos, canvas_ratio=self.canvas_ratio)
+        elif mode in REENCODE_MODES:
+            codec = MODE_CODEC[mode]
+            base_spec = select_encode_spec(ordered_infos, codec=codec, canvas_ratio=self.canvas_ratio)
+            codec_label = MODE_CODEC_LABEL[mode]
             self.append_log(
-                f"H264 模式：{len(ordered_infos)} 个片段统一重编码为 "
-                f"{base_spec['width']}x{base_spec['height']} H264，"
+                f"{codec_label} 模式：{len(ordered_infos)} 个片段统一重编码为 "
+                f"{base_spec['width']}x{base_spec['height']} {codec_label}，"
                 "并完整保留每一帧的原始时间轴（不做帧率转换，不会丢帧）。"
             )
 
@@ -5284,6 +5297,7 @@ class VideoMergerApp:
                             task.reencoded = list(sel_indices)
                         final_frames = sum(i.real_frames for i in current_infos)
                     if cancel_event.is_set():
+                        self._cleanup_temps(temps)
                         self.root.after(0, lambda t=temps, ef=final_frames: self.on_task_done(
                             task, False, "已取消合并", t, ef, 0.0,
                         ))
@@ -5347,14 +5361,17 @@ class VideoMergerApp:
                     cmd = build_lossless_cmd(
                         current_paths, active_output, ffmpeg, list_path, current_infos
                     )
+                    codec_label = MODE_CODEC_LABEL.get(mode, "H264")
                     on_log(
-                        "H264 模式：片段已统一重编码，视频流复制拼接，"
+                        f"{codec_label} 模式：片段已统一重编码，视频流复制拼接，"
                         "音频统一为 48kHz 立体声。"
                     )
-                    on_log(
-                        "  编码器：" + ("NVIDIA NVENC 硬件编码（约为 CPU 的 3-4 倍速度）。" if task.use_nvenc
-                                       else "CPU libx264 编码（CRF 0 为保证数学无损必须用 CPU）。")
+                    encoder_desc = (
+                        "NVIDIA NVENC 硬件编码（约为 CPU 的 3-4 倍速度）。"
+                        if task.use_nvenc and mode == "h264"
+                        else f"CPU {codec_label} 编码（CRF 控制质量）。"
                     )
+                    on_log("  编码器：" + encoder_desc)
 
                 chapters = []
                 if has_trim:
@@ -5368,13 +5385,21 @@ class VideoMergerApp:
                         f"裁剪完成：预计输出 {format_time(merge_duration)}"
                         f" / {final_frames} 帧（按裁剪后的片段计算）。"
                     )
-                if mode in ("lossless", "h264") and len(current_infos) >= 2:
+                if (mode == "lossless" or mode in REENCODE_MODES) and len(current_infos) >= 2:
                     chapters = build_chapter_list(current_infos, task.paths)
                     on_log(f"已为 {len(current_infos)} 个片段准备章节，播放时可直接跳到每段起点。")
 
+                if not task.metadata:
+                    task.metadata = {
+                        "title": Path(task.output).stem,
+                        "comment": f"合并 {len(task.paths)} 段 · VideoMerger",
+                    }
+                cmd = apply_metadata(cmd, task.metadata)
+
                 on_log("=" * 60)
                 on_log("开始合并：" + " | ".join(Path(p).name for p in task.paths))
-                on_log("模式：" + ("无损流复制" if mode == "lossless" else "H264 重编码"))
+                mode_label = "无损流复制" if mode == "lossless" else MODE_CODEC_LABEL.get(mode, "重编码")
+                on_log("模式：" + mode_label)
                 if task.reencoded and mode == "lossless":
                     on_log(
                         f"逐段处理：{len(task.reencoded)} 段单独重编码，"
@@ -5419,10 +5444,14 @@ class VideoMergerApp:
                 # 用户取消：这不是错误，走正常的「已取消」收尾，
                 # 半成品输出与所有临时文件都会被清掉。
                 # InterruptedError 来自传输中断（SSD 复制/回移）。
+                # temps 在 worker 线程内同步删除：收尾回调经 after(0) 回主线程，
+                # 事件循环排队有窗口，等回调再删会在取消瞬间短暂残留临时日志。
+                self._cleanup_temps(temps)
                 self.root.after(0, lambda t=temps, k=task: self.on_task_done(
                     k, False, "已取消合并", t, 0, 0.0,
                 ))
             except Exception as exc:  # noqa: BLE001 - surfaced in GUI
+                self._cleanup_temps(temps)
                 self.root.after(0, lambda e=exc, t=temps, k=task: self.on_prepare_error(e, t, k))
 
         if background:
@@ -5585,6 +5614,7 @@ class VideoMergerApp:
             "unify_canvas": task.unify_canvas,
             "canvas_ratio": task.canvas_ratio,
             "protected_paths": list(task.protected_paths or []),
+            "metadata": dict(task.metadata or {}),
         }
 
     def _task_from_dict(self, record: dict) -> MergeTask | None:
@@ -5642,6 +5672,7 @@ class VideoMergerApp:
                 unify_canvas=bool(record.get("unify_canvas", True)),
                 canvas_ratio=str(record.get("canvas_ratio") or "auto"),
                 protected_paths=[str(p) for p in (record.get("protected_paths") or [])],
+                metadata=dict(record.get("metadata") or {}) if isinstance(record.get("metadata"), dict) else {},
             )
         except (TypeError, ValueError, KeyError):
             return None
@@ -5764,6 +5795,10 @@ class VideoMergerApp:
             )
             flags = [needs_reencode(info, base_spec) for info in ordered_infos]
             reencoded = [i for i, (need, _) in enumerate(flags) if need]
+        elif mode in REENCODE_MODES:
+            base_spec = select_encode_spec(
+                ordered_infos, codec=MODE_CODEC[mode], canvas_ratio=self.canvas_ratio,
+            )
 
         output = self.output_var.get().strip() or self.default_output_path()
         if not output.lower().endswith(".mp4"):
@@ -5940,6 +5975,10 @@ class VideoMergerApp:
                 )
                 flags = [needs_reencode(info, base_spec) for info in infos]
                 reencoded = [i for i, (need, _) in enumerate(flags) if need]
+            elif mode in REENCODE_MODES:
+                base_spec = select_encode_spec(
+                    infos, codec=MODE_CODEC[mode], canvas_ratio=self.canvas_ratio,
+                )
 
             tasks.append(MergeTask(
                 paths=list(members), names=[Path(p).name for p in members],
@@ -6131,6 +6170,11 @@ class VideoMergerApp:
             task.flags = [needs_reencode(info, task.base_spec) for info in infos]
             task.reencoded = [i for i, (need, _) in enumerate(task.flags) if need]
             task.scale_mode = "canvas" if task.base_spec.get("canvas") else "plain"
+        elif task.mode in REENCODE_MODES:
+            task.base_spec = select_encode_spec(
+                infos, codec=MODE_CODEC[task.mode],
+                canvas_ratio=task.canvas_ratio or "auto",
+            )
         self.append_log(
             f"[{task.label}] 已重新读取 {len(infos)} 个素材的信息，按当前文件状态执行。"
         )
@@ -7323,7 +7367,7 @@ class VideoMergerApp:
                 "  体积差异较大：可能已自动切换重编码，或音频被重新编码"
             )
         else:
-            lines.append("  H264 重编码模式：体积变化属正常，画质以 CRF 设定为准")
+            lines.append(f"  {MODE_CODEC_LABEL.get(mode, 'H264')} 重编码模式：体积变化属正常，画质以 CRF 设定为准")
         return "\n".join(lines)
 
     def on_merge_done(

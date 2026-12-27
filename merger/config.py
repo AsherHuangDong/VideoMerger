@@ -9,8 +9,8 @@ import json
 
 from merger.constants import CONFIG_PATH
 
-# 合并模式：零损失流复制 / H264 重编码 / 播放列表
-MODE_CHOICES = ("lossless", "h264", "playlist")
+# 合并模式：零损失流复制 / H264 重编码 / H265 重编码 / AV1 重编码 / 播放列表
+MODE_CHOICES = ("lossless", "h264", "h265", "av1", "playlist")
 # x264 / NVENC 编码预设
 PRESET_CHOICES = (
     "ultrafast", "superfast", "veryfast", "faster", "fast",
