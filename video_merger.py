@@ -106,7 +106,9 @@ from merger.utils import (
     trims_to_csv, parse_trims_csv,
 )
 from merger.models import MergeTask
-from merger.config import DEFAULTS, load_config, save_config
+from merger.config import (
+    DEFAULTS, delete_preset, get_presets, load_config, save_config, save_preset,
+)
 
 # 输出命名模板预设：(界面标签, 模板串)；模板串为空 = 沿用既有自动命名。
 # 占位符：{name} 剧名、{range} 集数范围、{index} 批次序号、{date} 日期、{suffix} 后缀。
@@ -967,6 +969,20 @@ class VideoMergerApp:
             style="Hint.TLabel", wraplength=380, justify=tk.LEFT,
         ).grid(row=18, column=0, columnspan=3, sticky="w", pady=(2, 0))
 
+        # 出片参数预设：把一组模式/精度/画布/命名/删源整体存为命名预设，一键套用。
+        preset_row = ttk.Frame(p1)
+        preset_row.grid(row=19, column=0, columnspan=3, sticky="w", pady=(12, 0))
+        ttk.Label(preset_row, text="参数预设：").pack(side=tk.LEFT)
+        self.preset_combo = ttk.Combobox(preset_row, state="readonly", width=16)
+        self.preset_combo.pack(side=tk.LEFT, padx=6)
+        ttk.Button(preset_row, text="套用", width=6,
+                   command=self._apply_selected_preset).pack(side=tk.LEFT)
+        ttk.Button(preset_row, text="存为", width=6,
+                   command=self._save_current_preset).pack(side=tk.LEFT, padx=(6, 0))
+        ttk.Button(preset_row, text="删除", width=6,
+                   command=self._delete_selected_preset).pack(side=tk.LEFT, padx=(6, 0))
+        self._refresh_preset_combo()
+
         p2 = ttk.Frame(nb, padding=10)
         nb.add(p2, text="编码")
         self.h264_box = ttk.LabelFrame(p2, text="H264 重编码参数", padding=8)
@@ -1108,6 +1124,105 @@ class VideoMergerApp:
             pass
         save_config(self.config)
         self.settings_win.withdraw()
+
+    # ------------------------------------------------------------ 参数预设
+
+    def _refresh_preset_combo(self) -> None:
+        """刷新预设下拉；空集合时清空选中。"""
+        names = list(get_presets(self.config).keys())
+        self.preset_combo["values"] = names
+        if names:
+            self.preset_combo.set(names[0])
+        else:
+            self.preset_combo.set("")
+
+    def _current_preset_snapshot(self) -> dict:
+        """把当前出片参数收敛成可进预设的快照（环境类参数不纳入）。"""
+        crf_text = self.crf_var.get().split("（", 1)[0]
+        try:
+            crf = int(crf_text)
+        except ValueError:
+            crf = DEFAULTS.get("crf", 18)
+        return {
+            "mode": self.mode_var.get(),
+            "crf": crf,
+            "preset": self.preset_var.get(),
+            "trim_mode": self.trim_mode_var.get(),
+            "unify_canvas": bool(self.unify_canvas_var.get()),
+            "canvas_ratio": self.canvas_ratio,
+            "name_template": self.name_template_var.get(),
+            "name_suffix": self.name_suffix_var.get().strip(),
+            "auto_delete_sources": bool(self.auto_delete_var.get()),
+        }
+
+    def _selected_preset_name(self) -> str:
+        return (self.preset_combo.get() or "").strip()
+
+    def _apply_selected_preset(self) -> None:
+        """把选中的预设回填到各出片变量并刷新界面状态。"""
+        name = self._selected_preset_name()
+        preset = get_presets(self.config).get(name)
+        if not preset:
+            messagebox.showinfo(
+                "参数预设", "还没有可套用的预设。",
+                parent=self.settings_win or self.root,
+            )
+            return
+        if "mode" in preset:
+            self.mode_var.set(preset["mode"])
+        if "crf" in preset:
+            self.crf_var.set(str(preset["crf"]))
+        if "preset" in preset:
+            self.preset_var.set(preset["preset"])
+        if "trim_mode" in preset:
+            self.trim_mode_var.set(preset["trim_mode"])
+        if "unify_canvas" in preset:
+            self.unify_canvas_var.set(bool(preset["unify_canvas"]))
+        if "canvas_ratio" in preset:
+            self.canvas_ratio = preset["canvas_ratio"]
+            self.canvas_ratio_var.set(ratio_label(self.canvas_ratio))
+        if "name_template" in preset:
+            self.name_template_var.set(preset["name_template"])
+        if "name_suffix" in preset:
+            self.name_suffix_var.set(preset["name_suffix"])
+        if "auto_delete_sources" in preset:
+            self.auto_delete_var.set(bool(preset["auto_delete_sources"]))
+        self.update_mode_state()
+        messagebox.showinfo(
+            "参数预设", f"已套用「{name}」。",
+            parent=self.settings_win or self.root,
+        )
+
+    def _save_current_preset(self) -> None:
+        """把当前出片参数存为命名预设；同名需确认覆盖。"""
+        name = simpledialog.askstring(
+            "参数预设", "预设名称：", parent=self.settings_win or self.root)
+        if not name or not name.strip():
+            return
+        name = name.strip()
+        if name in get_presets(self.config) and not messagebox.askyesno(
+            "参数预设", f"已存在「{name}」，覆盖？",
+            parent=self.settings_win or self.root,
+        ):
+            return
+        save_preset(self.config, name, self._current_preset_snapshot())
+        save_config(self.config)
+        self._refresh_preset_combo()
+        self.preset_combo.set(name)
+
+    def _delete_selected_preset(self) -> None:
+        """删除当前选中的预设。"""
+        name = self._selected_preset_name()
+        if not name:
+            return
+        if not messagebox.askyesno(
+            "参数预设", f"删除预设「{name}」？",
+            parent=self.settings_win or self.root,
+        ):
+            return
+        delete_preset(self.config, name)
+        save_config(self.config)
+        self._refresh_preset_combo()
 
     def show_help(self) -> None:
         messagebox.showinfo(

@@ -128,3 +128,40 @@ def save_config(data: dict) -> None:
             json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
     except OSError:
         pass
+
+
+# ---------------------------------------------------------------- 出片参数预设
+
+# 可被一组预设整体覆盖的出片参数；环境类（路径/并发/主题）不进预设。
+PRESET_KEYS = (
+    "mode", "crf", "preset", "trim_mode", "unify_canvas", "canvas_ratio",
+    "name_template", "name_suffix", "auto_delete_sources",
+)
+
+
+def get_presets(config: dict) -> dict:
+    """读取已保存的参数预设；结构非法时返回空字典。"""
+    raw = config.get("presets")
+    return raw if isinstance(raw, dict) else {}
+
+
+def preset_fields(snapshot: dict) -> dict:
+    """从当前参数快照里只保留预设关心的字段。"""
+    return {key: snapshot[key] for key in PRESET_KEYS if key in snapshot}
+
+
+def save_preset(config: dict, name: str, snapshot: dict) -> None:
+    """把一组参数存为命名预设；同名覆盖。"""
+    name = (name or "").strip()
+    if not name:
+        return
+    presets = get_presets(config)
+    presets[name] = preset_fields(snapshot)
+    config["presets"] = presets
+
+
+def delete_preset(config: dict, name: str) -> None:
+    """删除命名预设；不存在时静默忽略。"""
+    presets = get_presets(config)
+    presets.pop(name, None)
+    config["presets"] = presets
