@@ -2754,6 +2754,101 @@ def drift_report(infos: list[MediaInfo], threshold: float = DRIFT_SEGMENT_THRESH
     return "，".join(parts)
 
 
+# ---------------------------------------------------------------- 源片体检
+
+# 短于该秒数视为时长异常（静态画面/残缺素材）。
+SOURCE_MIN_DURATION = 1.0
+
+
+def review_sources(
+    infos: list[MediaInfo], min_duration: float = SOURCE_MIN_DURATION,
+) -> dict:
+    """合并前体检：标注不完整、无视频流、分辨率不一致、缺集/重复集等异常。
+
+    只基于已探测到的元数据，不抽帧/不解码；黑帧、静音等内容级分析另行接入。
+    返回 ``{"issues", "summary"}``；每条 issue 为
+    ``{path, name, kind, detail}``，kind 取值：
+    ``incomplete / no_video / short / bad_resolution /
+    duplicate_episode / missing_episode``。
+    """
+    issues: list[dict] = []
+    if not infos:
+        return {"issues": issues, "summary": ""}
+
+    by_path = {item.path: item for item in infos}
+    groups = group_paths_by_name([item.path for item in infos])
+
+    for _key, members in groups:
+        member_infos = [by_path[m] for m in members]
+        # 分辨率多数派作为本组基准。
+        res_counter = Counter((item.width, item.height) for item in member_infos)
+        base_res = res_counter.most_common(1)[0][0]
+
+        episode_seen: dict[int, list[str]] = {}
+        for item in member_infos:
+            name = Path(item.path).name
+            entry: dict[str, object] = {"path": item.path, "name": name, "kind": "", "detail": ""}
+
+            if item.truncated and item.missing_frames > 0:
+                entry["kind"] = "incomplete"
+                entry["detail"] = (
+                    f"内容不完整（缺 {item.missing_frames} 帧 / "
+                    f"{item.missing_duration:.2f} 秒）"
+                )
+                issues.append(entry)
+            elif not item.video_codec or not item.width or not item.height:
+                entry["kind"] = "no_video"
+                entry["detail"] = "读不到视频流"
+                issues.append(entry)
+            else:
+                duration = item.video_duration or item.duration or 0.0
+                if duration <= 0:
+                    entry["kind"] = "short"
+                    entry["detail"] = "时长为 0"
+                    issues.append(entry)
+                elif duration < min_duration:
+                    entry["kind"] = "short"
+                    entry["detail"] = f"时长过短（{duration:.2f} 秒）"
+                    issues.append(entry)
+                if (item.width, item.height) != base_res:
+                    issues.append({
+                        "path": item.path, "name": name, "kind": "bad_resolution",
+                        "detail": f"分辨率与多数素材不一致（{item.width}x{item.height}）",
+                    })
+
+            episode = parse_episode_number(Path(item.path).stem)
+            if episode.number is not None:
+                end = episode.number_end or episode.number
+                for number in range(episode.number, end + 1):
+                    episode_seen.setdefault(number, []).append(item.path)
+
+        # 重复集号
+        for number, paths in episode_seen.items():
+            if len(paths) > 1:
+                issues.append({
+                    "path": paths[0], "name": Path(paths[0]).name,
+                    "kind": "duplicate_episode",
+                    "detail": f"集号 {number} 出现 {len(paths)} 次",
+                })
+        # 缺集（集号连续区间内的缺口）
+        if episode_seen:
+            lo, hi = min(episode_seen), max(episode_seen)
+            missing = [n for n in range(lo, hi + 1) if n not in episode_seen]
+            for number in missing:
+                issues.append({
+                    "path": "", "name": "", "kind": "missing_episode",
+                    "detail": f"缺第 {number} 集",
+                })
+
+    summary = ""
+    if issues:
+        kinds = Counter(item["kind"] for item in issues)
+        summary = f"素材体检：共 {len(issues)} 项提示（" + "，".join(
+            f"{label} {count}" for label, count in kinds.items()
+        ) + "）"
+    return {"issues": issues, "summary": summary}
+
+
 def build_chapter_list(
     infos: list[MediaInfo],
     names: Optional[list[str]] = None,

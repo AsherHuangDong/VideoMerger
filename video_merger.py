@@ -83,6 +83,7 @@ from merge_core import (
     select_mergeable_paths,
     drift_report,
     review_seams,
+    review_sources,
     transfer_file_with_progress,
     trim_range,
     trim_segments,
@@ -4106,6 +4107,9 @@ class VideoMergerApp:
         ]
         if trim_note:
             rows.insert(1, ("裁剪", f"{trim_note}（{self._trim_mode_label()}）"))
+        source_review = review_sources(infos)["summary"]
+        if source_review:
+            rows.append(("素材体检", source_review))
         for row, (key, value) in enumerate(rows):
             ttk.Label(grid, text=key, style="Hint.TLabel").grid(row=row, column=0, sticky="w", pady=2)
             ttk.Label(grid, text=value).grid(row=row, column=1, sticky="w", padx=(12, 0), pady=2)
