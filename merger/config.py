@@ -45,6 +45,8 @@ DEFAULTS: dict[str, object] = {
     "canvas_ratio": "auto",
     "name_template": "",
     "name_suffix": "",
+    "intro_path": "",
+    "outro_path": "",
 }
 
 _BOOL_KEYS = (
@@ -53,7 +55,7 @@ _BOOL_KEYS = (
 )
 _STR_KEYS = (
     "ffmpeg", "ssd_dir", "output_dir", "canvas_ratio",
-    "name_template", "name_suffix",
+    "name_template", "name_suffix", "intro_path", "outro_path",
 )
 
 

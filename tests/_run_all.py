@@ -26,7 +26,7 @@ FILES = [
     "test_regularize_export.py", "test_p1_features.py", "test_crop_task_queue.py",
     "test_config_normalize.py", "test_seam_review.py", "test_drift_report.py",
     "test_source_review.py", "test_presets.py", "test_resume_plan.py",
-    "test_history_reprocess.py",
+    "test_history_reprocess.py", "test_intro_outro.py",
 ]
 log = DIR / "tests" / "_all_tests.log"
 lines = []

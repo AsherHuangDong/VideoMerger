@@ -66,3 +66,5 @@ class MergeTask:
     canvas_ratio: str = "auto"
     # 无损切割对齐关键帧造成的切口偏差提示（空串=没有偏差提醒）
     trim_drift: str = ""
+    # 不参与自动删除的素材路径（如复用的片头/片尾模板，删除后下次还要用）
+    protected_paths: list[str] = field(default_factory=list)

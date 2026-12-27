@@ -191,7 +191,7 @@ def _collect(w):
         _collect(c)
 _collect(app.history_win)
 check("历史窗口按钮文案完整", hist_btns,
-      ["播放结果", "打开所在文件夹", "查看原因", "重新执行",
+      ["播放结果", "打开所在文件夹", "查看原因", "重新执行", "载入素材",
        "移除记录", "清理已完成", "清空历史", "关闭"])
 app.tasks[0].status = "已取消"
 app._refresh_task_rows()

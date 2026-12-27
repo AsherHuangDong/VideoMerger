@@ -287,6 +287,9 @@ class VideoMergerApp:
         # 输出命名模板（空 = 沿用既有自动命名）与自定义后缀
         self.name_template_var = tk.StringVar(value=str(self.config.get("name_template") or ""))
         self.name_suffix_var = tk.StringVar(value=str(self.config.get("name_suffix") or ""))
+        # 固定片头/片尾模板（可选）：合并时自动插到每部合集首尾，不参与自动删除
+        self.intro_var = tk.StringVar(value=str(self.config.get("intro_path") or ""))
+        self.outro_var = tk.StringVar(value=str(self.config.get("outro_path") or ""))
         self.canvas_size_var = tk.StringVar(value="")
         self.output_label_var = tk.StringVar(value="输出文件（MP4）")
         self.merge_btn_var = tk.StringVar(value="开始合并")
@@ -984,6 +987,22 @@ class VideoMergerApp:
                    command=self._delete_selected_preset).pack(side=tk.LEFT, padx=(6, 0))
         self._refresh_preset_combo()
 
+        ttk.Label(p1, text="片头：").grid(row=20, column=0, sticky="w", pady=(12, 0))
+        self.intro_entry = ttk.Entry(p1, textvariable=self.intro_var, width=46)
+        self.intro_entry.grid(row=20, column=1, sticky="ew", padx=6, pady=(12, 0))
+        ttk.Button(p1, text="浏览", command=self.choose_intro, width=7).grid(
+            row=20, column=2, pady=(12, 0))
+        ttk.Label(p1, text="片尾：").grid(row=21, column=0, sticky="w", pady=(6, 0))
+        self.outro_entry = ttk.Entry(p1, textvariable=self.outro_var, width=46)
+        self.outro_entry.grid(row=21, column=1, sticky="ew", padx=6, pady=(6, 0))
+        ttk.Button(p1, text="浏览", command=self.choose_outro, width=7).grid(
+            row=21, column=2, pady=(6, 0))
+        ttk.Label(
+            p1,
+            text="选填：合并时自动把片头插到最前、片尾插到最后；这两段模板不会被自动删除。",
+            style="Hint.TLabel", wraplength=380, justify=tk.LEFT,
+        ).grid(row=22, column=0, columnspan=3, sticky="w", pady=(2, 0))
+
         p2 = ttk.Frame(nb, padding=10)
         nb.add(p2, text="编码")
         self.h264_box = ttk.LabelFrame(p2, text="H264 重编码参数", padding=8)
@@ -1119,6 +1138,8 @@ class VideoMergerApp:
         self.config["canvas_ratio"] = self.canvas_ratio
         self.config["name_template"] = self.name_template_var.get()
         self.config["name_suffix"] = self.name_suffix_var.get().strip()
+        self.config["intro_path"] = self.intro_var.get().strip()
+        self.config["outro_path"] = self.outro_var.get().strip()
         try:
             self.config["concurrency"] = self._concurrency()
         except Exception:  # noqa: BLE001
@@ -3347,6 +3368,52 @@ class VideoMergerApp:
             self.ffmpeg_var.set(path)
             self.append_log(f"FFmpeg 已设置: {path}")
 
+    def _choose_video(self, var: tk.StringVar, title: str) -> None:
+        path = filedialog.askopenfilename(
+            title=title, filetypes=[("视频文件", FILE_PATTERNS), ("所有文件", "*.*")])
+        if path:
+            var.set(path)
+
+    def choose_intro(self) -> None:
+        self._choose_video(self.intro_var, "选择片头视频")
+
+    def choose_outro(self) -> None:
+        self._choose_video(self.outro_var, "选择片尾视频")
+
+    def _collect_opening_closing(self, ffprobe: str) -> dict:
+        """解析可选片头/片尾模板并 probe；返回首尾插入信息（未配置/缺失则为空）。
+
+        返回 ``intro_paths/intro_infos/outro_paths/outro_infos/protected``：
+        主素材排在片头与片尾之间；模板段纳入合并，但不参与自动删除。
+        """
+        intro_paths: list[str] = []
+        intro_infos: list = []
+        outro_paths: list[str] = []
+        outro_infos: list = []
+        protected: list[str] = []
+        for slot, raw, paths, infos in (
+            ("片头", self.intro_var.get().strip(), intro_paths, intro_infos),
+            ("片尾", self.outro_var.get().strip(), outro_paths, outro_infos),
+        ):
+            if not raw:
+                continue
+            if not Path(raw).is_file():
+                self.append_log(f"{slot}文件不存在，已跳过：{Path(raw).name}")
+                continue
+            try:
+                info = probe(raw, ffprobe)
+            except Exception as exc:  # noqa: BLE001
+                self.append_log(f"{slot}读不出信息，已跳过：{Path(raw).name}（{exc}）")
+                continue
+            paths.append(raw)
+            infos.append(info)
+            protected.append(raw)
+        return {
+            "intro_paths": intro_paths, "intro_infos": intro_infos,
+            "outro_paths": outro_paths, "outro_infos": outro_infos,
+            "protected": protected,
+        }
+
     def choose_ssd_dir(self) -> None:
         folder = filedialog.askdirectory(
             title="选择 SSD 工作区目录（建议 NVMe 盘）",
@@ -4714,9 +4781,16 @@ class VideoMergerApp:
         if infos is None:
             return
 
+        # 可选片头/片尾：probe 后插到批次首尾，模板段纳入合并但不参与自动删除
+        oc = self._collect_opening_closing(ffprobe)
+        ordered_paths = oc["intro_paths"] + list(self.paths) + oc["outro_paths"]
+        ordered_infos = oc["intro_infos"] + infos + oc["outro_infos"]
+        if oc["protected"]:
+            self.append_log(f"已加入片头/片尾模板 {len(oc['protected'])} 段，排在合集首尾。")
+
         # 源文件完整性检查：下载不全/损坏的文件，容器声称的帧数是假的，
         # 必须按"实际可读帧数"算预期结果，否则自检会误报成合并出错。
-        source_gaps = collect_source_gaps(infos)
+        source_gaps = collect_source_gaps(ordered_infos)
         if source_gaps and not self.confirm_truncated_sources(source_gaps):
             return
 
@@ -4735,13 +4809,13 @@ class VideoMergerApp:
         if mode == "lossless":
             unify = bool(self.unify_canvas_var.get())
             base_spec = select_base_spec(
-                infos, unify_canvas=unify, canvas_ratio=self.canvas_ratio,
+                ordered_infos, unify_canvas=unify, canvas_ratio=self.canvas_ratio,
             )
-            flags = [needs_reencode(info, base_spec) for info in infos]
+            flags = [needs_reencode(info, base_spec) for info in ordered_infos]
             reencoded = [i for i, (need, _) in enumerate(flags) if need]
             self.append_log(
                 f"逐段判定：基准编码 {base_spec['codec'].upper()}"
-                f"（{len(infos)} 段中 {len(infos) - len(reencoded)} 段合规）。"
+                f"（{len(ordered_infos)} 段中 {len(ordered_infos) - len(reencoded)} 段合规）。"
             )
             if base_spec.get("canvas"):
                 ratio_note = ""
@@ -4768,12 +4842,12 @@ class VideoMergerApp:
                     )
                 self.append_log(
                     "  " + details + "。将只重编码这些片段，"
-                    f"其余 {len(infos) - len(reencoded)} 个片段保持原始码流零损失。"
+                    f"其余 {len(ordered_infos) - len(reencoded)} 个片段保持原始码流零损失。"
                     + extra_note
                 )
             else:
                 self.append_log("  全部片段参数合规，直接流复制，画质零损失。")
-            trailing = [i for i in infos if i.format_duration > i.video_duration + 0.5]
+            trailing = [i for i in ordered_infos if i.format_duration > i.video_duration + 0.5]
             if trailing:
                 extra = sum(i.format_duration - i.video_duration for i in trailing)
                 self.append_log(
@@ -4781,9 +4855,9 @@ class VideoMergerApp:
                     "已按画面时长定位拼接点，避免多出空白和拖动卡顿。"
                 )
         elif mode == "h264":
-            base_spec = select_h264_spec(infos, canvas_ratio=self.canvas_ratio)
+            base_spec = select_h264_spec(ordered_infos, canvas_ratio=self.canvas_ratio)
             self.append_log(
-                f"H264 模式：{len(infos)} 个片段统一重编码为 "
+                f"H264 模式：{len(ordered_infos)} 个片段统一重编码为 "
                 f"{base_spec['width']}x{base_spec['height']} H264，"
                 "并完整保留每一帧的原始时间轴（不做帧率转换，不会丢帧）。"
             )
@@ -4805,7 +4879,7 @@ class VideoMergerApp:
             output = self._unique_output_path(output)
             self.output_var.set(output)
             self.append_log(f"输出名与队列中的其他任务重名，改用：{Path(output).name}")
-        if any(Path(output).resolve() == Path(p).resolve() for p in self.paths):
+        if any(Path(output).resolve() == Path(p).resolve() for p in ordered_paths):
             messagebox.showerror("路径冲突", "输出文件不能与任一输入视频相同。")
             return
         if Path(output).exists() and not messagebox.askyesno("覆盖文件", f"文件已存在，是否覆盖？\n{output}"):
@@ -4813,7 +4887,7 @@ class VideoMergerApp:
         Path(output).parent.mkdir(parents=True, exist_ok=True)
 
         # 空间预检：目标盘放不下就别开始，避免合并到一半失败
-        source_size = total_source_size(self.paths)
+        source_size = total_source_size(ordered_paths)
         enough, space_msg = self.check_free_space(output, source_size)
         if not enough:
             messagebox.showerror("磁盘空间不足", space_msg)
@@ -4831,27 +4905,30 @@ class VideoMergerApp:
         })
         save_config(self.config)
 
-        expected_duration = expected_output_duration(infos)
-        expected_frames = sum(info.real_frames for info in infos)
+        expected_duration = expected_output_duration(ordered_infos)
+        expected_frames = sum(info.real_frames for info in ordered_infos)
         nvenc = crf != 0 and has_nvenc(ffmpeg)
 
-        # 裁剪：每个素材单独设的区间打包进任务，一路带到 worker 与队列文件
-        trim_pairs = [self._trim_pair(p) for p in self.paths]
-        trim_note = self._trim_note(infos, trim_pairs)
+        # 裁剪：每个素材单独设的区间打包进任务，一路带到 worker 与队列文件；
+        # 片头/片尾模板不裁，首尾补空区间。
+        head_trims = [(0.0, 0.0)] * len(oc["intro_paths"])
+        tail_trims = [(0.0, 0.0)] * len(oc["outro_paths"])
+        trim_pairs = head_trims + [self._trim_pair(p) for p in self.paths] + tail_trims
+        trim_note = self._trim_note(ordered_infos, trim_pairs)
         if trim_note:
             self.append_log(trim_note)
 
         if not self._show_precheck(
-            infos, mode, reencoded, flags, crf, nvenc, source_size, expected_duration,
+            ordered_infos, mode, reencoded, flags, crf, nvenc, source_size, expected_duration,
             trim_note=trim_note,
         ):
             return
 
         task = MergeTask(
-            paths=list(self.paths), names=[Path(p).name for p in self.paths],
+            paths=ordered_paths, names=[Path(p).name for p in ordered_paths],
             output=output, mode=mode, crf=crf, preset=self.preset_var.get(),
             use_nvenc=nvenc, base_spec=base_spec, reencoded=reencoded,
-            flags=flags, infos=list(infos),
+            flags=flags, infos=list(ordered_infos),
             source_size=source_size, expected_duration=expected_duration,
             expected_frames=expected_frames, ssd_enabled=self.ssd_var.get(),
             ssd_dir=self.ssd_dir_var.get(), label=Path(output).name,
@@ -4861,6 +4938,7 @@ class VideoMergerApp:
             scale_mode="canvas" if base_spec.get("canvas") else "plain",
             unify_canvas=bool(self.unify_canvas_var.get()) if mode == "lossless" else False,
             canvas_ratio=self.canvas_ratio if mode == "lossless" else "auto",
+            protected_paths=oc["protected"],
         )
         # 「开始合并」= 打包成一个任务直接进队列并立刻开跑：
         # 队列是长期台账，成功失败都能回看、重试、播放结果；
@@ -5506,6 +5584,7 @@ class VideoMergerApp:
             "scale_mode": task.scale_mode,
             "unify_canvas": task.unify_canvas,
             "canvas_ratio": task.canvas_ratio,
+            "protected_paths": list(task.protected_paths or []),
         }
 
     def _task_from_dict(self, record: dict) -> MergeTask | None:
@@ -5562,6 +5641,7 @@ class VideoMergerApp:
                 # 本身已经写进了 base_spec，这里只是补一个开关）
                 unify_canvas=bool(record.get("unify_canvas", True)),
                 canvas_ratio=str(record.get("canvas_ratio") or "auto"),
+                protected_paths=[str(p) for p in (record.get("protected_paths") or [])],
             )
         except (TypeError, ValueError, KeyError):
             return None
@@ -5657,9 +5737,16 @@ class VideoMergerApp:
         if infos is None:
             return
 
+        # 可选片头/片尾：probe 后插到批次首尾，模板段纳入合并但不参与自动删除
+        oc = self._collect_opening_closing(ffprobe)
+        ordered_paths = oc["intro_paths"] + list(self.paths) + oc["outro_paths"]
+        ordered_infos = oc["intro_infos"] + infos + oc["outro_infos"]
+        if oc["protected"]:
+            self.append_log(f"已加入片头/片尾模板 {len(oc['protected'])} 段，排在合集首尾。")
+
         # 源文件完整性检查：下载不全/损坏的文件，容器声称的帧数是假的，
         # 必须按"实际可读帧数"算预期结果，否则自检会误报成合并出错。
-        source_gaps = collect_source_gaps(infos)
+        source_gaps = collect_source_gaps(ordered_infos)
         if source_gaps and not self.confirm_truncated_sources(source_gaps):
             return
 
@@ -5672,10 +5759,10 @@ class VideoMergerApp:
         flags: list[tuple[bool, str]] = []
         if mode == "lossless":
             base_spec = select_base_spec(
-                infos, unify_canvas=bool(self.unify_canvas_var.get()),
+                ordered_infos, unify_canvas=bool(self.unify_canvas_var.get()),
                 canvas_ratio=self.canvas_ratio,
             )
-            flags = [needs_reencode(info, base_spec) for info in infos]
+            flags = [needs_reencode(info, base_spec) for info in ordered_infos]
             reencoded = [i for i, (need, _) in enumerate(flags) if need]
 
         output = self.output_var.get().strip() or self.default_output_path()
@@ -5684,7 +5771,7 @@ class VideoMergerApp:
         # 归档开启：每个任务放进独立的批次子目录，避免同名互相覆盖
         if self.archive_var.get():
             output = str(Path(self.archive_folder()) / Path(output).name)
-        if any(Path(output).resolve() == Path(p).resolve() for p in self.paths):
+        if any(Path(output).resolve() == Path(p).resolve() for p in ordered_paths):
             messagebox.showerror("路径冲突", "输出文件不能与任一输入视频相同。")
             return
         conflicts = [t for t in self.tasks if t.output.lower() == output.lower()]
@@ -5698,29 +5785,33 @@ class VideoMergerApp:
             crf = int(crf_text)
         except ValueError:
             crf = 16
-        source_size = total_source_size(self.paths)
+        source_size = total_source_size(ordered_paths)
         # 空间预检：目标盘放不下就先提示，别等合并到一半失败
         enough, space_msg = self.check_free_space(output, source_size)
         if not enough:
             messagebox.showerror("磁盘空间不足", space_msg)
             return
+        head_trims = [(0.0, 0.0)] * len(oc["intro_paths"])
+        tail_trims = [(0.0, 0.0)] * len(oc["outro_paths"])
+        trim_pairs = head_trims + [self._trim_pair(p) for p in self.paths] + tail_trims
         task = MergeTask(
-            paths=list(self.paths), names=[Path(p).name for p in self.paths],
+            paths=ordered_paths, names=[Path(p).name for p in ordered_paths],
             output=output, mode=mode, crf=crf, preset=self.preset_var.get(),
             use_nvenc=crf != 0 and has_nvenc(ffmpeg),
-            base_spec=base_spec, reencoded=reencoded, flags=flags, infos=list(infos),
+            base_spec=base_spec, reencoded=reencoded, flags=flags, infos=list(ordered_infos),
             source_size=source_size,
-            expected_duration=expected_output_duration(infos),
-            expected_frames=sum(i.real_frames for i in infos),
+            expected_duration=expected_output_duration(ordered_infos),
+            expected_frames=sum(i.real_frames for i in ordered_infos),
             ssd_enabled=self.ssd_var.get(), ssd_dir=self.ssd_dir_var.get(),
             label=Path(output).stem,
             ffmpeg=ffmpeg, ffprobe=ffprobe,
             source_gaps=source_gaps,
-            trims=[self._trim_pair(p) for p in self.paths],
+            trims=trim_pairs,
             trim_mode=self.trim_mode_var.get(),
             scale_mode="canvas" if base_spec.get("canvas") else "plain",
             unify_canvas=bool(self.unify_canvas_var.get()) if mode == "lossless" else False,
             canvas_ratio=self.canvas_ratio if mode == "lossless" else "auto",
+            protected_paths=oc["protected"],
         )
         self.tasks.append(task)
         if not self.output_path_is_custom():
@@ -7024,12 +7115,15 @@ class VideoMergerApp:
         except OSError:
             output_path = Path(task.output)
         candidates: list[str] = []
+        protected = {Path(p).resolve() for p in getattr(task, "protected_paths", [])}
         for path in task.paths:
             try:
                 if not Path(path).is_file():
                     continue
                 if Path(path).resolve() == output_path:
                     continue  # 输出文件和素材同名同路径时绝不删
+                if Path(path).resolve() in protected:
+                    continue  # 片头/片尾模板复用，不参与自动删除
             except OSError:
                 continue
             candidates.append(path)
@@ -7404,6 +7498,8 @@ class VideoMergerApp:
         self.config["canvas_ratio"] = self.canvas_ratio
         self.config["name_template"] = self.name_template_var.get()
         self.config["name_suffix"] = self.name_suffix_var.get().strip()
+        self.config["intro_path"] = self.intro_var.get().strip()
+        self.config["outro_path"] = self.outro_var.get().strip()
         # 关窗前把队列落到磁盘：下次打开任务还在
         self._save_tasks()
         try:
