@@ -24,6 +24,7 @@ FILES = [
     "test_naming_e2e.py", "test_series_name.py", "test_name_template.py",
     "test_name_preview.py",
     "test_regularize_export.py", "test_p1_features.py", "test_crop_task_queue.py",
+    "test_config_normalize.py",
 ]
 log = DIR / "tests" / "_all_tests.log"
 lines = []

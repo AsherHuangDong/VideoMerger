@@ -19,3 +19,8 @@ tests/_all_tests.log
 # --- UI 设计工具中间产物（设计稿已发布到飞书文档）---
 design/
 style.json
+
+# --- 打包产物（PyInstaller）---
+build/
+dist/
+*.spec

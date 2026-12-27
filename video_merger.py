@@ -92,7 +92,7 @@ from merge_core import (
 )
 
 from merger.constants import (
-    BASE_DIR, TASKS_PATH, ICON_PATH, FILE_PATTERNS,
+    APP_VERSION, BASE_DIR, TASKS_PATH, ICON_PATH, FILE_PATTERNS,
     MAX_SAVED_TASKS, CANVAS_RATIO_CHOICES,
 )
 from merger.utils import (
@@ -103,7 +103,7 @@ from merger.utils import (
     trims_to_csv, parse_trims_csv,
 )
 from merger.models import MergeTask
-from merger.config import load_config, save_config
+from merger.config import DEFAULTS, load_config, save_config
 
 # 输出命名模板预设：(界面标签, 模板串)；模板串为空 = 沿用既有自动命名。
 # 占位符：{name} 剧名、{range} 集数范围、{index} 批次序号、{date} 日期、{suffix} 后缀。
@@ -211,7 +211,7 @@ class VideoMergerApp:
         self.folder_source = ""  # 最近一次「添加文件夹」的目录名，用于输出命名
         self.auto_named = True  # 输出名是否仍是工具自动生成的（由输出框内容实时推导）
 
-        root.title("视频无损合并工具 · FFmpeg")
+        root.title(f"视频无损合并工具 · FFmpeg · v{APP_VERSION}")
         # 先定尺寸并定位；主窗在 main() 里构建完成后才显示，避免默认位置闪现。
         screen_w = root.winfo_screenwidth()
         screen_h = root.winfo_screenheight()
@@ -239,9 +239,9 @@ class VideoMergerApp:
         style.configure("Summary.TLabel", font=("Microsoft YaHei UI", 11, "bold"))
 
         self.ffmpeg_var = tk.StringVar(value=self.config.get("ffmpeg") or find_binary("ffmpeg") or "")
-        self.mode_var = tk.StringVar(value=self.config.get("mode", "lossless"))
-        self.crf_var = tk.StringVar(value=str(self.config.get("crf", 16)))
-        self.preset_var = tk.StringVar(value=self.config.get("preset", "medium"))
+        self.mode_var = tk.StringVar(value=self.config.get("mode", DEFAULTS["mode"]))
+        self.crf_var = tk.StringVar(value=str(self.config.get("crf", DEFAULTS["crf"])))
+        self.preset_var = tk.StringVar(value=self.config.get("preset", DEFAULTS["preset"]))
         self.output_var = tk.StringVar()
         # 最近一次由工具自动生成的输出名。用户手动改过之后，任何刷新动作都不再覆盖它。
         self._auto_output_value = ""
@@ -253,27 +253,27 @@ class VideoMergerApp:
         default_out_dir = str(self.config.get("output_dir") or "")
         self.output_dir_var = tk.StringVar(value=default_out_dir)
         # 默认不集中存放：合并结果就跟素材放一起（用户明确要的默认行为）
-        self.unify_output_var = tk.BooleanVar(value=bool(self.config.get("unify_output", False)))
-        self.open_folder_var = tk.BooleanVar(value=bool(self.config.get("open_folder", True)))
-        self.ssd_var = tk.BooleanVar(value=bool(self.config.get("ssd_workspace", False)))
-        self.ssd_dir_var = tk.StringVar(value=self.config.get("ssd_dir", r"D:\vmerge_work"))
-        self.wait_download_var = tk.BooleanVar(value=bool(self.config.get("wait_download", True)))
-        self.deep_probe_var = tk.BooleanVar(value=bool(self.config.get("deep_probe", False)))
-        self.archive_var = tk.BooleanVar(value=bool(self.config.get("archive_output", False)))
+        self.unify_output_var = tk.BooleanVar(value=bool(self.config.get("unify_output", DEFAULTS["unify_output"])))
+        self.open_folder_var = tk.BooleanVar(value=bool(self.config.get("open_folder", DEFAULTS["open_folder"])))
+        self.ssd_var = tk.BooleanVar(value=bool(self.config.get("ssd_workspace", DEFAULTS["ssd_workspace"])))
+        self.ssd_dir_var = tk.StringVar(value=self.config.get("ssd_dir", DEFAULTS["ssd_dir"]))
+        self.wait_download_var = tk.BooleanVar(value=bool(self.config.get("wait_download", DEFAULTS["wait_download"])))
+        self.deep_probe_var = tk.BooleanVar(value=bool(self.config.get("deep_probe", DEFAULTS["deep_probe"])))
+        self.archive_var = tk.BooleanVar(value=bool(self.config.get("archive_output", DEFAULTS["archive_output"])))
         # 合并自检通过后删掉已合并的素材：默认开启，删除走回收站，可恢复
-        self.auto_delete_var = tk.BooleanVar(value=bool(self.config.get("auto_delete_sources", True)))
+        self.auto_delete_var = tk.BooleanVar(value=bool(self.config.get("auto_delete_sources", DEFAULTS["auto_delete_sources"])))
         # 每个素材的裁剪区间（路径 → (开始秒, 结束秒)），只对本次列表有效
         self.trims: dict[str, tuple[float, float]] = {}
         # 切割精度：copy=无损流复制（快，切点对齐关键帧）；exact=重编码（帧级精确）
         # 默认走精确：用户要的是剪映那种"切在哪一帧就是哪一帧"，无损切割受
         # 关键帧限制，切点会前后漂移到几百毫秒，容易看起来像"帧重复/少一截"。
-        trim_mode = str(self.config.get("trim_mode") or "exact")
-        self.trim_mode_var = tk.StringVar(value=trim_mode if trim_mode in ("copy", "exact") else "exact")
+        trim_mode = str(self.config.get("trim_mode") or DEFAULTS["trim_mode"])
+        self.trim_mode_var = tk.StringVar(value=trim_mode if trim_mode in ("copy", "exact") else DEFAULTS["trim_mode"])
         # 统一画面尺寸：横竖混排 / 比例不同的素材等比缩进一个画布并补黑边。
         # 默认开启 —— 直接拼不同尺寸在硬件解码器上会抖、手机也会识别异常。
-        self.unify_canvas_var = tk.BooleanVar(value=bool(self.config.get("unify_canvas", True)))
+        self.unify_canvas_var = tk.BooleanVar(value=bool(self.config.get("unify_canvas", DEFAULTS["unify_canvas"])))
         # 画面比例（剪映那套）：auto=适应原始，其余按比例定画布
-        self.canvas_ratio = str(self.config.get("canvas_ratio") or "auto")
+        self.canvas_ratio = str(self.config.get("canvas_ratio") or DEFAULTS["canvas_ratio"])
         if parse_canvas_ratio(self.canvas_ratio) is None:
             self.canvas_ratio = "auto"
         self.canvas_ratio_var = tk.StringVar(value=ratio_label(self.canvas_ratio))
@@ -285,9 +285,9 @@ class VideoMergerApp:
         self.output_label_var = tk.StringVar(value="输出文件（MP4）")
         self.merge_btn_var = tk.StringVar(value="开始合并")
         self.run_queue_var = tk.StringVar(value="开始队列")
-        concurrency_default = int(self.config.get("concurrency", 2))
-        self.concurrency_var = tk.StringVar(value=str(concurrency_default if concurrency_default in (1, 2, 3, 4) else 2))
-        self.theme_var = tk.StringVar(value=self.config.get("theme", "light") if self.config.get("theme", "light") in ("light", "dark") else "light")
+        concurrency_default = int(self.config.get("concurrency", DEFAULTS["concurrency"]))
+        self.concurrency_var = tk.StringVar(value=str(concurrency_default if concurrency_default in (1, 2, 3, 4) else DEFAULTS["concurrency"]))
+        self.theme_var = tk.StringVar(value=self.config.get("theme", DEFAULTS["theme"]) if self.config.get("theme", DEFAULTS["theme"]) in ("light", "dark") else DEFAULTS["theme"])
         self.hint_var = tk.StringVar()
         self.probe_hint_var = tk.StringVar()
         self.status_var = tk.StringVar(value="就绪：添加两个或以上视频，按列表顺序合并")

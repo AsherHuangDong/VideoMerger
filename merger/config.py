@@ -1,15 +1,125 @@
-"""用户配置（config.json）的读写。"""
+"""用户配置（config.json）的读写、默认值与归一化校验。
+
+默认值只在本模块定义一处；界面读取时不再各自写死兜底。``normalize_config``
+负责把磁盘上读到的配置与默认值合并，并对枚举/整型/布尔做合法值校验，
+非法或缺失的值回退到默认值；未知键保留，便于向前兼容。
+"""
 
 import json
 
 from merger.constants import CONFIG_PATH
 
+# 合并模式：零损失流复制 / H264 重编码 / 播放列表
+MODE_CHOICES = ("lossless", "h264", "playlist")
+# x264 / NVENC 编码预设
+PRESET_CHOICES = (
+    "ultrafast", "superfast", "veryfast", "faster", "fast",
+    "medium", "slow", "slower",
+)
+# 裁剪精度：copy=无损流复制按关键帧对齐，exact=重编码帧级精确
+TRIM_MODE_CHOICES = ("copy", "exact")
+# 主题
+THEME_CHOICES = ("light", "dark")
+# 并发任务数
+CONCURRENCY_CHOICES = (1, 2, 3, 4)
+
+# 集中默认值（缺键或值非法时回退到此）。
+DEFAULTS: dict[str, object] = {
+    "ffmpeg": "",
+    "mode": "lossless",
+    "crf": 16,
+    "preset": "medium",
+    "open_folder": True,
+    "ssd_workspace": False,
+    "ssd_dir": r"D:\vmerge_work",
+    "output_dir": "",
+    "concurrency": 2,
+    "theme": "light",
+    "wait_download": True,
+    "archive_output": False,
+    "deep_probe": False,
+    "auto_delete_sources": True,
+    "trim_mode": "exact",
+    "unify_output": False,
+    "unify_canvas": True,
+    "canvas_ratio": "auto",
+    "name_template": "",
+    "name_suffix": "",
+}
+
+_BOOL_KEYS = (
+    "open_folder", "ssd_workspace", "wait_download", "deep_probe",
+    "archive_output", "auto_delete_sources", "unify_output", "unify_canvas",
+)
+_STR_KEYS = (
+    "ffmpeg", "ssd_dir", "output_dir", "canvas_ratio",
+    "name_template", "name_suffix",
+)
+
+
+def _as_bool(value: object, default: bool) -> bool:
+    if isinstance(value, bool):
+        return value
+    if value is None:
+        return default
+    if isinstance(value, (int, float)):
+        return value != 0
+    if isinstance(value, str):
+        return value.strip().lower() in ("1", "true", "yes", "on", "y")
+    return default
+
+
+def _as_int(value: object, low: int, high: int, default: int) -> int:
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        return default
+    return number if low <= number <= high else default
+
+
+def normalize_config(raw: dict | None) -> dict:
+    """把读到的原始配置合并默认值并校验合法值，返回可直接使用的配置字典。"""
+    raw = raw if isinstance(raw, dict) else {}
+    result: dict[str, object] = dict(DEFAULTS)
+
+    for key, default in DEFAULTS.items():
+        if key not in raw:
+            continue
+        value = raw[key]
+
+        if key in _BOOL_KEYS:
+            result[key] = _as_bool(value, bool(default))
+        elif key == "mode":
+            result[key] = str(value) if str(value) in MODE_CHOICES else default
+        elif key == "preset":
+            result[key] = str(value) if str(value) in PRESET_CHOICES else default
+        elif key == "trim_mode":
+            result[key] = str(value) if str(value) in TRIM_MODE_CHOICES else default
+        elif key == "theme":
+            result[key] = str(value) if str(value) in THEME_CHOICES else default
+        elif key == "concurrency":
+            result[key] = _as_int(value, 1, 4, int(default))
+        elif key == "crf":
+            result[key] = _as_int(value, 0, 51, int(default))
+        elif key in _STR_KEYS:
+            result[key] = str(value)
+        else:
+            result[key] = value
+
+    # 保留磁盘上出现、但本版本不认识的键（向前兼容，后续版本可识别）。
+    for key, value in raw.items():
+        if key not in DEFAULTS:
+            result[key] = value
+    return result
+
 
 def load_config() -> dict:
+    """读取本地配置并归一化；文件缺失或损坏时返回默认配置。"""
     try:
-        return json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+        raw = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return {}
+        raw = {}
+    return normalize_config(raw)
 
 
 def save_config(data: dict) -> None:

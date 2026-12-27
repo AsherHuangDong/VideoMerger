@@ -27,12 +27,16 @@ VideoMerger/
 ├── video_merger.py        # Tkinter 界面与控制器（应用入口）
 ├── merge_core.py         # FFmpeg 引擎：探测、规格选择、命令构造、合并、自检、规划
 ├── merger/
-│   ├── constants.py       # 路径、扩展名、界面常量
+│   ├── constants.py       # 路径、应用版本号、扩展名、界面常量
 │   ├── utils.py           # 格式化 / 时间码 / 文件名 / 大小等纯函数
+│   ├── naming.py          # 集号识别、剧名归组与成片/规整命名规划
 │   ├── models.py          # 合并任务数据模型（MergeTask）
-│   └── config.py          # 本地配置（config.json）读写
+│   └── config.py          # 本地配置默认值、归一化校验与读写
+├── scripts/
+│   └── build_release.ps1  # PyInstaller 单文件打包脚本
 ├── docs/                  # 产品 PRD 与技术架构文档
 ├── tests/                 # 功能与回归测试
+├── CHANGELOG.md           # 变更日志
 └── VideoMerger.ico        # 应用图标
 ```
 
@@ -55,6 +59,15 @@ python tests/_run_all.py
 
 测试在临时目录与隔离的队列文件上运行，不会污染真实队列；运行后汇总日志见
 `tests/_all_tests.log`。
+
+## 打包发布
+
+```powershell
+pwsh scripts/build_release.ps1
+```
+
+脚本从 `merger/constants.py` 读取版本号，用 PyInstaller 产出单文件 `dist/VideoMerger.exe`
+及按版本号命名的副本；`build/`、`dist/`、`*.spec` 均已在 `.gitignore` 中排除。
 
 ## 可选依赖
 
