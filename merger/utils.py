@@ -42,6 +42,9 @@ def ratio_spec_from_label(label: str) -> str:
 # 连续中文（含中日韩统一表意文字）用于自动命名输出文件。
 _CJK_RE = re.compile(r"[\u4e00-\u9fff]+")
 
+# 文件名里不允许出现的 Windows/跨平台非法字符。
+ILLEGAL_NAME_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+
 
 def extract_chinese_name(paths: list[str], folder_name: str = "") -> str:
     """Derive an output stem from Chinese text in the sources.
