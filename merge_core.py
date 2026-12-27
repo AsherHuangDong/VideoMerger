@@ -623,6 +623,70 @@ def build_remux_cmd(src: str, dst: str, ffmpeg: str) -> list[str]:
             "-i", src, "-c", "copy", dst]
 
 
+# GIF 导出默认参数：限帧控体积，限宽保清晰度，高度按比例自适应。
+GIF_DEFAULT_FPS = 12
+GIF_DEFAULT_WIDTH = 480
+
+
+def plan_gif_exports(
+    sources: list[str],
+    out_dir: str,
+    durations: Optional[dict[str, float]] = None,
+    suffix: str = "gif",
+) -> list[dict]:
+    """GIF 批量导出规划（P3）：为每个素材算输出路径，纯规划不落盘。
+
+    返回逐项 dict：``index / path / src_name / out_path / status / reason``，
+    status ∈ ``ok / invalid``。结构与 :func:`plan_screenshot_exports` 对齐。
+    """
+    durations = durations or {}
+    out_dir_path = Path(out_dir)
+    planned: list[dict] = []
+    for index, src in enumerate(sources, start=1):
+        src_path = Path(src)
+        item: dict[str, object] = {
+            "index": index, "path": src, "src_name": src_path.name,
+            "out_path": "", "status": "ok", "reason": "",
+        }
+        safe_stem = _ILLEGAL_NAME_CHARS.sub("", src_path.stem).strip(" _-.") or f"片段{index:02d}"
+        safe_suffix = _ILLEGAL_NAME_CHARS.sub("", suffix).strip(" _-.") or "gif"
+        item["out_path"] = str(out_dir_path / f"{safe_stem}_{safe_suffix}.gif")
+        planned.append(item)
+    return planned
+
+
+def build_gif_cmd(
+    src: str,
+    dst: str,
+    ffmpeg: str,
+    fps: int = GIF_DEFAULT_FPS,
+    width: int = GIF_DEFAULT_WIDTH,
+    seek: float = 0.0,
+    duration: float = 0.0,
+) -> list[str]:
+    """转 GIF 命令：单命令内完成双程调色板（split→palettegen→paletteuse）。
+
+    ``fps`` 限帧控制体积，``width`` 限宽、高度等比自适应；``palettegen`` 按
+    diff 统计配色板，``paletteuse`` 有序抖动保证色块平滑；``-loop 0`` 无限循环。
+    GIF 不承载音频，音频流直接丢弃。``seek / duration`` 非零时只取该片段。
+    """
+    fps = max(1, int(fps or GIF_DEFAULT_FPS))
+    width = max(2, int(width or GIF_DEFAULT_WIDTH))
+    vf = (
+        f"fps={fps},scale={width}:-1:flags=lanczos,"
+        "split[a][b];[a]palettegen=stats_mode=diff[p];"
+        "[b][p]paletteuse=dither=bayer:bayer_scale=3"
+    )
+    cmd = [ffmpeg, "-y", "-loglevel", "error", "-nostdin"]
+    if seek > 0:
+        cmd.extend(["-ss", f"{seek:.3f}"])
+    cmd.extend(["-i", src, "-vf", vf])
+    if duration > 0:
+        cmd.extend(["-t", f"{duration:.3f}"])
+    cmd.extend(["-loop", "0", dst])
+    return cmd
+
+
 # 音轨编码 → 抽取文件扩展名；字幕编码 → 扩展名（仅文本字幕可抽取）。
 _AUDIO_EXTS: dict[str, str] = {
     "aac": "m4a", "mp3": "mp3", "ac3": "ac3", "eac3": "ac3",

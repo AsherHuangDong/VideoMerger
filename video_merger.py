@@ -38,6 +38,7 @@ from merge_core import (
     build_chapter_list,
     build_copy_cmd,
     build_copy_trim_cmd,
+    build_gif_cmd,
     build_lossless_cmd,
     build_single_reencode_cmd,
     build_screenshot_cmd,
@@ -62,6 +63,7 @@ from merge_core import (
     needs_reencode,
     normalize_timescales,
     parse_canvas_ratio,
+    plan_gif_exports,
     plan_regularize_names,
     plan_clip_exports,
     plan_screenshot_exports,
@@ -521,6 +523,7 @@ class VideoMergerApp:
         edit_menu.add_command(label="片段裁剪...", command=self.open_segment_export)
         edit_menu.add_command(label="封面/截图抽取...", command=self.open_screenshot_export)
         edit_menu.add_command(label="容器转封装...", command=self.open_remux_export)
+        edit_menu.add_command(label="导出 GIF...", command=self.open_gif_export)
         edit_menu.add_command(label="导出片段清单 CSV...", command=self.export_trim_csv)
         edit_menu.add_command(label="导入片段清单 CSV...", command=self.import_trim_csv)
         edit_menu.add_command(label="抽取音轨/字幕...", command=self.open_track_extract)
@@ -594,6 +597,8 @@ class VideoMergerApp:
         self.screenshot_btn.pack(side=tk.LEFT, padx=6)
         self.remux_btn = ttk.Button(bar1, text="转封装", command=self.open_remux_export, width=9)
         self.remux_btn.pack(side=tk.LEFT, padx=6)
+        self.gif_btn = ttk.Button(bar1, text="GIF 导出", command=self.open_gif_export, width=9)
+        self.gif_btn.pack(side=tk.LEFT, padx=6)
         self.thumbs_cb = ttk.Checkbutton(
             bar1, text="缩略图", variable=self.thumbs_enabled,
             command=self.toggle_thumbs,
@@ -729,6 +734,7 @@ class VideoMergerApp:
         self.context_menu.add_command(label="片段裁剪…", command=self.open_segment_export)
         self.context_menu.add_command(label="封面/截图抽取…", command=self.open_screenshot_export)
         self.context_menu.add_command(label="容器转封装…", command=self.open_remux_export)
+        self.context_menu.add_command(label="导出 GIF…", command=self.open_gif_export)
         self.context_menu.add_command(label="抽取音轨/字幕…", command=self.open_track_extract)
         self.context_menu.add_separator()
         self.context_menu.add_command(label="复制文件名", command=self.copy_selected_names)
@@ -2785,6 +2791,192 @@ class VideoMergerApp:
 
         def _on_close() -> None:
             self.screenshot_win = None
+            win.destroy()
+        win.protocol("WM_DELETE_WINDOW", _on_close)
+
+    def open_gif_export(self) -> None:
+        """P3：批量把选中素材整段导出为 GIF，不进合并队列、不动源文件。"""
+        existing = getattr(self, "gif_win", None)
+        if existing is not None:
+            try:
+                if existing.winfo_exists():
+                    existing.deiconify()
+                    existing.lift()
+                    return
+            except tk.TclError:
+                pass
+        if not self.paths:
+            messagebox.showinfo("没有素材", "请先添加需要导出 GIF 的视频。")
+            return
+
+        ffmpeg = find_binary("ffmpeg", self.ffmpeg_var.get().strip() or None)
+        if not ffmpeg:
+            messagebox.showerror("找不到 FFmpeg", "请先在偏好设置里指定 ffmpeg.exe。")
+            return
+
+        selected = self._selected_paths()
+        ordered: list[str] = selected or list(self.paths)
+        seen: set[str] = set()
+        sources = [p for p in ordered if not (p in seen or seen.add(p))]
+
+        durations: dict[str, float] = {}
+        for p in sources:
+            info = self.infos.get(p)
+            if info is not None:
+                durations[p] = info.video_duration or info.duration or 0.0
+
+        win = tk.Toplevel(self.root)
+        self.gif_win = win
+        win.title("导出 GIF · 视频无损合并")
+        win.transient(self.root)
+        self._center_toplevel(win, 700, 500)
+        body = ttk.Frame(win, padding=(14, 12))
+        body.pack(fill=tk.BOTH, expand=True)
+        ttk.Label(body, text="导出 GIF", style="Title.TLabel").pack(anchor=tk.W)
+        ttk.Label(
+            body,
+            text="批量把素材转成循环播放的 GIF；限帧限宽控制体积，不影响合并队列与源文件。未选中素材时处理整个列表。",
+            style="Hint.TLabel",
+        ).pack(anchor=tk.W, pady=(2, 8))
+
+        out_dir_var = tk.StringVar(
+            value=str(Path(sources[0]).parent) if sources else "")
+        fps_var = tk.StringVar(value="12")
+        width_var = tk.StringVar(value="480")
+        suffix_var = tk.StringVar(value="gif")
+
+        dir_row = ttk.Frame(body)
+        dir_row.pack(fill=tk.X)
+        ttk.Label(dir_row, text="输出目录：").pack(side=tk.LEFT)
+        ttk.Entry(dir_row, textvariable=out_dir_var).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=6)
+
+        def pick_dir() -> None:
+            path = filedialog.askdirectory(title="GIF 保存到哪个文件夹")
+            if path:
+                out_dir_var.set(path)
+        ttk.Button(dir_row, text="浏览…", width=7, command=pick_dir).pack(side=tk.LEFT)
+
+        opt_row = ttk.Frame(body)
+        opt_row.pack(fill=tk.X, pady=(10, 0))
+        ttk.Label(opt_row, text="帧率：").pack(side=tk.LEFT)
+        ttk.Entry(opt_row, textvariable=fps_var, width=6).pack(side=tk.LEFT, padx=(4, 12))
+        ttk.Label(opt_row, text="限宽：").pack(side=tk.LEFT)
+        ttk.Entry(opt_row, textvariable=width_var, width=6).pack(side=tk.LEFT, padx=(4, 12))
+        ttk.Label(opt_row, text="后缀：").pack(side=tk.LEFT)
+        ttk.Entry(opt_row, textvariable=suffix_var, width=10).pack(side=tk.LEFT, padx=(4, 0))
+        ttk.Label(opt_row, text="（高度按比例自适应）", style="Hint.TLabel").pack(side=tk.LEFT, padx=8)
+
+        ttk.Label(body, text=f"将处理 {len(sources)} 个素材：",
+                  style="Hint.TLabel").pack(anchor=tk.W, pady=(10, 0))
+        src_tree = ttk.Treeview(body, columns=("src",), show="headings", height=4)
+        src_tree.heading("src", text="素材")
+        src_tree.column("src", anchor=tk.W)
+        for p in sources:
+            src_tree.insert("", tk.END, values=(Path(p).name,))
+
+        result_tree = ttk.Treeview(
+            body, columns=("src", "output", "status"), show="headings", height=5)
+        for key, text, width, anchor in (
+            ("src", "素材", 260, tk.W), ("output", "输出 GIF", 240, tk.W),
+            ("status", "状态", 110, tk.CENTER),
+        ):
+            result_tree.heading(key, text=text)
+            result_tree.column(key, width=width, anchor=anchor)
+        result_tree.tag_configure("bad", foreground="#C0453C")
+        result_tree.tag_configure("ok", foreground="#2C7A62")
+
+        status_var = tk.StringVar(value="")
+        ttk.Label(body, textvariable=status_var, style="Hint.TLabel").pack(anchor=tk.W, pady=(8, 0))
+
+        def collect_plan() -> list[dict]:
+            out_dir = out_dir_var.get().strip() or str(Path(sources[0]).parent)
+            try:
+                fps = int(fps_var.get().strip() or "12")
+                width = int(width_var.get().strip() or "480")
+            except ValueError:
+                raise ValueError("帧率和限宽必须是整数。")
+            if not (1 <= fps <= 30):
+                raise ValueError("帧率需在 1–30 之间。")
+            if not (16 <= width <= 1024):
+                raise ValueError("限宽需在 16–1024 之间。")
+            suffix = suffix_var.get().strip()
+            return plan_gif_exports(sources, out_dir, durations=durations, suffix=suffix), fps, width
+
+        def start_export() -> None:
+            try:
+                plan, fps, width = collect_plan()
+            except ValueError as exc:
+                messagebox.showerror("导出 GIF", str(exc), parent=win)
+                return
+            valid = [p for p in plan if p["status"] == "ok"]
+            if not valid:
+                messagebox.showwarning("没有有效素材", "请先填好有效的导出设置。", parent=win)
+                return
+            if any(Path(p["out_path"]).exists() for p in valid):
+                if not messagebox.askyesno(
+                    "覆盖文件", "部分 GIF 已存在，是否覆盖？", parent=win):
+                    return
+
+            cancel_event = threading.Event()
+            for item in result_tree.get_children():
+                result_tree.delete(item)
+            for p in plan:
+                result_tree.insert(
+                    "", tk.END, iid=str(p["index"]),
+                    values=(Path(p["path"]).name, Path(p["out_path"]).name,
+                            p["reason"] or "待导出"),
+                    tags=["bad"] if p["status"] == "invalid" else [])
+            status_var.set(f"开始导出 {len(valid)} 个 GIF…")
+            win.update_idletasks()
+
+            def worker() -> None:
+                done = 0
+                failures: list[str] = []
+                for p in plan:
+                    if p["status"] != "ok":
+                        continue
+                    out = p["out_path"]
+                    try:
+                        Path(out).parent.mkdir(parents=True, exist_ok=True)
+                        cmd = build_gif_cmd(
+                            p["path"], out, ffmpeg, fps=fps, width=width)
+                        rc, stderr = run_ffmpeg_step(cmd, cancel_event)
+                        if rc == 0 and Path(out).is_file():
+                            done += 1
+                            win.after(0, lambda p=p: result_tree.item(
+                                str(p["index"]), tags=["ok"]))
+                        else:
+                            failures.append(f"{Path(out).name}: {(stderr or '')[-200:]}")
+                            win.after(0, lambda p=p: result_tree.item(
+                                str(p["index"]), tags=["bad"]))
+                    except Exception as exc:  # noqa: BLE001
+                        record_exception(exc, f"导出 GIF {Path(out).name}")
+                        failures.append(f"{Path(out).name}: {exc}")
+                        win.after(0, lambda p=p: result_tree.item(
+                            str(p["index"]), tags=["bad"]))
+                win.after(0, lambda: finish(done, failures))
+
+            def finish(done: int, failures: list[str]) -> None:
+                status_var.set(f"完成 {done} 个" + (f"，失败 {len(failures)} 个" if failures else ""))
+                self.append_log(f"GIF 导出：完成 {done} 个"
+                                + (f"，失败 {len(failures)} 个" if failures else ""))
+                if failures:
+                    messagebox.showerror("部分 GIF 导出失败", "\n".join(failures[:8]), parent=win)
+
+            threading.Thread(target=worker, daemon=True).start()
+
+        btn_row = ttk.Frame(body)
+        btn_row.pack(side=tk.BOTTOM, fill=tk.X, pady=(10, 0))
+        ttk.Button(btn_row, text="关闭", command=win.destroy, width=9).pack(side=tk.RIGHT)
+        ttk.Button(
+            btn_row, text="导出 GIF", command=start_export,
+            style="Accent.TButton", width=12,
+        ).pack(side=tk.RIGHT, padx=(0, 8))
+        result_tree.pack(fill=tk.BOTH, expand=True, pady=(10, 0))
+        src_tree.pack(fill=tk.X, pady=(6, 0))
+
+        def _on_close() -> None:
+            self.gif_win = None
             win.destroy()
         win.protocol("WM_DELETE_WINDOW", _on_close)
 

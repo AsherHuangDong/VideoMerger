@@ -27,7 +27,7 @@ FILES = [
     "test_config_normalize.py", "test_seam_review.py", "test_drift_report.py",
     "test_source_review.py", "test_presets.py", "test_resume_plan.py",
     "test_history_reprocess.py", "test_intro_outro.py", "test_metadata.py",
-    "test_encode_modes.py",
+    "test_encode_modes.py", "test_gif_export.py",
 ]
 log = DIR / "tests" / "_all_tests.log"
 lines = []
