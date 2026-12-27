@@ -84,6 +84,7 @@ from merge_core import (
     drift_report,
     review_seams,
     review_sources,
+    resume_clip_plan,
     transfer_file_with_progress,
     trim_range,
     trim_segments,
@@ -3604,6 +3605,34 @@ class VideoMergerApp:
         self.folder_source = ""
         self.refresh_list()
 
+    def _load_history_to_list(self, task: MergeTask) -> int:
+        """把历史任务的素材清单带回主列表，便于用当前设置重新合并。
+
+        源文件已被删/移走的跳过；裁剪区间随素材一并带回。返回载入数量，
+        全缺失时返回 0。
+        """
+        loaded: list[str] = []
+        trims: dict[str, tuple[float, float]] = {}
+        for idx, path in enumerate(task.paths):
+            if not Path(path).exists():
+                continue
+            loaded.append(path)
+            if idx < len(task.trims):
+                pair = task.trims[idx]
+                if pair and (pair[0] or pair[1]):
+                    trims[path] = (float(pair[0] or 0.0), float(pair[1] or 0.0))
+        if not loaded:
+            return 0
+        self.clear_files()
+        self.paths = loaded
+        self.trims = trims
+        self.folder_source = Path(loaded[0]).parent.name
+        if not self.output_path_is_custom():
+            self.set_output_path(self.default_output_path())
+        self.refresh_list()
+        self.start_probe()
+        return len(loaded)
+
     def move_selected(self, delta: int) -> None:
         indices = sorted((int(i) - 1 for i in self.tree.selection()))
         if not indices:
@@ -6070,7 +6099,11 @@ class VideoMergerApp:
         self.status_var.set(f"队列结束：完成 {done} 个，失败 {failed} 个")
 
     def _requeue_task(self, task: MergeTask) -> None:
-        """把任务放回「排队中」，换成全新的取消/暂停信号。"""
+        """把任务放回「排队中」，换成全新的取消/暂停信号。
+
+        裁剪任务逐段续做：已成功且产物仍在的段保留，失败/产物缺失的段回退
+        为待执行，重跑时只跑这些段，不重复导出已完成片段。
+        """
         task.cancel_event = threading.Event()
         task.pause_event.clear()
         task.status = "排队中"
@@ -6081,6 +6114,8 @@ class VideoMergerApp:
         task.paused = False
         task.verified = False
         task.verify_detail = ""
+        if task.kind == "crop" and task.clip_plan:
+            resume_clip_plan(task.clip_plan)
 
     def retry_failed_tasks(self, only_selected: bool = True) -> None:
         """重试任务：失败 / 已中断 / 已取消 的都能重新排队，完成的不受影响。"""
@@ -6784,6 +6819,22 @@ class VideoMergerApp:
             self.append_log(f"从历史记录重新排队 {len(targets)} 个任务。")
             self._ensure_queue()
 
+        def load_to_list() -> None:
+            targets = selected_tasks()
+            if not targets:
+                messagebox.showinfo("载入素材", "请先选中一条任务。")
+                return
+            task = targets[0]
+            count = self._load_history_to_list(task)
+            if count == 0:
+                messagebox.showinfo(
+                    "素材已不存在", "这条任务的源文件都已不在原位置。", parent=win)
+                return
+            self.append_log(f"已从历史记录载入 {count} 个素材到列表，可按当前设置重新合并。")
+            messagebox.showinfo(
+                "载入素材", f"已载入 {count} 个素材到列表，可按当前设置重新合并。",
+                parent=win)
+
         def remove_selected() -> None:
             targets = selected_tasks()
             if not targets:
@@ -6830,6 +6881,7 @@ class VideoMergerApp:
         ttk.Button(buttons, text="打开所在文件夹", command=open_folder, width=14).pack(side=tk.LEFT, padx=(6, 0))
         ttk.Button(buttons, text="查看原因", command=show_reason, width=10).pack(side=tk.LEFT, padx=(6, 0))
         ttk.Button(buttons, text="重新执行", command=requeue_selected, width=10).pack(side=tk.LEFT, padx=(6, 0))
+        ttk.Button(buttons, text="载入素材", command=load_to_list, width=10).pack(side=tk.LEFT, padx=(6, 0))
         ttk.Button(buttons, text="移除记录", command=remove_selected, width=10).pack(side=tk.LEFT, padx=(6, 0))
         ttk.Button(buttons, text="清理已完成", command=clear_finished, width=11).pack(side=tk.LEFT, padx=(6, 0))
         ttk.Button(buttons, text="清空历史", command=clear_history, width=10).pack(side=tk.LEFT, padx=(6, 0))

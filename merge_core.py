@@ -2849,6 +2849,34 @@ def review_sources(
     return {"issues": issues, "summary": summary}
 
 
+def resume_clip_plan(clip_plan: list[dict]) -> dict:
+    """续做裁剪任务前归一化逐段状态（已成功段保留，只重跑失败/缺失段）。
+
+    - 已完成（done）且产物仍在磁盘的段保留，不再重跑；
+    - 已完成但产物已被删除或移走的段回退为 ok，重新导出；
+    - 上次失败（failed）及其余异常态的段回退为 ok，重新执行。
+
+    原地修改每条 clip 的 ``status``，返回 ``{retried, kept, missing}``：
+    retried=待重跑段数，kept=保留段数，missing=原 done 但产物缺失的段数。
+    """
+    retried = kept = missing = 0
+    for clip in clip_plan:
+        status = clip.get("status", "ok")
+        out = clip.get("out_path") or ""
+        if status == "done":
+            if out and Path(out).is_file():
+                kept += 1
+                continue
+            missing += 1
+            clip["status"] = "ok"
+            retried += 1
+        else:
+            if status != "ok":
+                clip["status"] = "ok"
+            retried += 1
+    return {"retried": retried, "kept": kept, "missing": missing}
+
+
 def build_chapter_list(
     infos: list[MediaInfo],
     names: Optional[list[str]] = None,
