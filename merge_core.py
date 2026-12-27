@@ -769,6 +769,40 @@ def build_track_extract_cmd(
     ]
 
 
+def build_mux_tracks_cmd(
+    video_src: str,
+    dst: str,
+    ffmpeg: str,
+    audio_extras: Optional[list[str]] = None,
+    subtitle_extras: Optional[list[str]] = None,
+) -> list[str]:
+    """把外部音轨 / 字幕软封装进成片：保留原视频与原音轨，追加附加轨，不烧录画面。
+
+    原视频与原音轨用 ``-map 0`` 保留；每条附加音轨 / 字幕各占一个 ``-i`` 输入，
+    依次 ``-map`` 追加。全程 ``-c copy`` 流复制、不重编码；字幕只封装进容器，
+    不带 ``subtitles`` 滤镜，因此不会烧进画面。容器能否容纳某条轨（如 PGS 字幕
+    需 MKV、Opus 进 MP4 需重编码）由 FFmpeg 校验，失败时在结果里报错。
+    """
+    audio_extras = list(audio_extras or [])
+    subtitle_extras = list(subtitle_extras or [])
+    cmd = [ffmpeg, "-y", "-loglevel", "error", "-nostdin", "-i", video_src]
+    for extra in audio_extras:
+        cmd.extend(["-i", extra])
+    for extra in subtitle_extras:
+        cmd.extend(["-i", extra])
+    # 保留原视频流与原音轨（? 表示缺流也不报错）
+    cmd.extend(["-map", "0:v?", "-map", "0:a?"])
+    input_index = 1
+    for _ in audio_extras:
+        cmd.extend(["-map", f"{input_index}:a?"])
+        input_index += 1
+    for _ in subtitle_extras:
+        cmd.extend(["-map", f"{input_index}:s?"])
+        input_index += 1
+    cmd.extend(["-c", "copy", dst])
+    return cmd
+
+
 def group_key_for(path: str) -> str:
     """Group key = file stem with the trailing sequence number removed.
 

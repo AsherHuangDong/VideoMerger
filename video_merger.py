@@ -40,6 +40,7 @@ from merge_core import (
     build_copy_trim_cmd,
     build_gif_cmd,
     build_lossless_cmd,
+    build_mux_tracks_cmd,
     build_single_reencode_cmd,
     build_screenshot_cmd,
     build_series_name,
@@ -527,6 +528,7 @@ class VideoMergerApp:
         edit_menu.add_command(label="导出片段清单 CSV...", command=self.export_trim_csv)
         edit_menu.add_command(label="导入片段清单 CSV...", command=self.import_trim_csv)
         edit_menu.add_command(label="抽取音轨/字幕...", command=self.open_track_extract)
+        edit_menu.add_command(label="混流音轨/字幕...", command=self.open_track_mux)
         edit_menu.add_separator()
         edit_menu.add_command(label="↑ 上移", command=lambda: self.move_selected(-1))
         edit_menu.add_command(label="↓ 下移", command=lambda: self.move_selected(1))
@@ -736,6 +738,7 @@ class VideoMergerApp:
         self.context_menu.add_command(label="容器转封装…", command=self.open_remux_export)
         self.context_menu.add_command(label="导出 GIF…", command=self.open_gif_export)
         self.context_menu.add_command(label="抽取音轨/字幕…", command=self.open_track_extract)
+        self.context_menu.add_command(label="混流音轨/字幕…", command=self.open_track_mux)
         self.context_menu.add_separator()
         self.context_menu.add_command(label="复制文件名", command=self.copy_selected_names)
         self.context_menu.add_separator()
@@ -3318,6 +3321,203 @@ class VideoMergerApp:
 
         def _on_close() -> None:
             self.track_win = None
+            win.destroy()
+        win.protocol("WM_DELETE_WINDOW", _on_close)
+
+    def open_track_mux(self) -> None:
+        """P3：把外部音轨/字幕软封装进成片，保留原轨、不烧录画面；不动源文件。"""
+        existing = getattr(self, "mux_win", None)
+        if existing is not None:
+            try:
+                if existing.winfo_exists():
+                    existing.deiconify()
+                    existing.lift()
+                    return
+            except tk.TclError:
+                pass
+        if not self.paths:
+            messagebox.showinfo("没有素材", "请先添加需要混流的视频。")
+            return
+
+        ffmpeg = find_binary("ffmpeg", self.ffmpeg_var.get().strip() or None)
+        if not ffmpeg:
+            messagebox.showerror("找不到 FFmpeg", "请先在偏好设置里指定 ffmpeg.exe。")
+            return
+
+        selected = self._selected_paths()
+        ordered: list[str] = selected or list(self.paths)
+        seen: set[str] = set()
+        sources = [p for p in ordered if not (p in seen or seen.add(p))]
+
+        audios: list[str] = []
+        subs: list[str] = []
+
+        win = tk.Toplevel(self.root)
+        self.mux_win = win
+        win.title("混流音轨 / 字幕 · 视频无损合并")
+        win.transient(self.root)
+        self._center_toplevel(win, 720, 540)
+        body = ttk.Frame(win, padding=(14, 12))
+        body.pack(fill=tk.BOTH, expand=True)
+        ttk.Label(body, text="混流音轨 / 字幕", style="Title.TLabel").pack(anchor=tk.W)
+        ttk.Label(
+            body,
+            text="把外部音轨/字幕追加进成片（流复制软封装，不重编码、不烧录画面）；保留原有视频与音轨，不改动源文件。",
+            style="Hint.TLabel",
+        ).pack(anchor=tk.W, pady=(2, 8))
+
+        out_dir_var = tk.StringVar(
+            value=str(Path(sources[0]).parent) if sources else "")
+
+        dir_row = ttk.Frame(body)
+        dir_row.pack(fill=tk.X)
+        ttk.Label(dir_row, text="输出目录：").pack(side=tk.LEFT)
+        ttk.Entry(dir_row, textvariable=out_dir_var).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=6)
+
+        def pick_dir() -> None:
+            path = filedialog.askdirectory(title="混流成片保存到哪个文件夹")
+            if path:
+                out_dir_var.set(path)
+        ttk.Button(dir_row, text="浏览…", width=7, command=pick_dir).pack(side=tk.LEFT)
+
+        list_box = ttk.Frame(body)
+        list_box.pack(fill=tk.X, pady=(10, 0))
+
+        def make_track_column(parent, title, store, filetypes):
+            col = ttk.Frame(parent)
+            ttk.Label(col, text=title, style="Hint.TLabel").pack(anchor=tk.W)
+            box = tk.Listbox(col, height=5, selectmode=tk.EXTENDED)
+            box.pack(fill=tk.X, pady=(4, 0))
+            btn_row = ttk.Frame(col)
+            btn_row.pack(fill=tk.X, pady=(6, 0))
+
+            def add() -> None:
+                chosen = filedialog.askopenfilenames(title=title, filetypes=filetypes)
+                for path in chosen:
+                    if path not in store:
+                        store.append(path)
+                        box.insert(tk.END, Path(path).name)
+
+            def remove() -> None:
+                for idx in reversed(box.curselection()):
+                    box.delete(idx)
+                    del store[idx]
+
+            ttk.Button(btn_row, text="添加…", command=add, width=8).pack(side=tk.LEFT)
+            ttk.Button(btn_row, text="移除", command=remove, width=8).pack(side=tk.LEFT, padx=(8, 0))
+            return box
+
+        audio_col = ttk.Frame(list_box)
+        audio_col.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 12))
+        sub_col = ttk.Frame(list_box)
+        sub_col.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        make_track_column(
+            audio_col, "附加音轨", audios,
+            [("音频", "*.aac *.mp3 *.flac *.opus *.ogg *.m4a *.ac3 *.wav"), ("所有文件", "*.*")])
+        make_track_column(
+            sub_col, "附加字幕", subs,
+            [("字幕", "*.srt *.ass *.ssa *.vtt"), ("所有文件", "*.*")])
+
+        ttk.Label(body, text=f"将处理 {len(sources)} 个视频：",
+                  style="Hint.TLabel").pack(anchor=tk.W, pady=(10, 0))
+        src_tree = ttk.Treeview(body, columns=("src",), show="headings", height=4)
+        src_tree.heading("src", text="视频")
+        src_tree.column("src", anchor=tk.W)
+        for p in sources:
+            src_tree.insert("", tk.END, values=(Path(p).name,))
+
+        result_tree = ttk.Treeview(
+            body, columns=("src", "output", "status"), show="headings", height=5)
+        for key, text, width, anchor in (
+            ("src", "视频", 260, tk.W), ("output", "输出成片", 240, tk.W),
+            ("status", "状态", 110, tk.CENTER),
+        ):
+            result_tree.heading(key, text=text)
+            result_tree.column(key, width=width, anchor=anchor)
+        result_tree.tag_configure("bad", foreground="#C0453C")
+        result_tree.tag_configure("ok", foreground="#2C7A62")
+
+        status_var = tk.StringVar(value="")
+        ttk.Label(body, textvariable=status_var, style="Hint.TLabel").pack(anchor=tk.W, pady=(8, 0))
+
+        def start_mux() -> None:
+            out_dir = out_dir_var.get().strip() or str(Path(sources[0]).parent)
+            if not audios and not subs:
+                messagebox.showwarning("缺少附加轨", "请先添加至少一条附加音轨或字幕。", parent=win)
+                return
+            plan: list[dict] = []
+            for src in sources:
+                src_path = Path(src)
+                stem = re.sub(r'[<>:"/\\|?*]', "", src_path.stem).strip(" _-.") or "片段"
+                out = str(Path(out_dir) / f"{stem}_mux{src_path.suffix}")
+                plan.append({
+                    "index": len(plan) + 1, "path": src,
+                    "out_path": out, "status": "ok", "reason": "",
+                })
+            valid = [p for p in plan if p["status"] == "ok"]
+            if any(Path(p["out_path"]).exists() for p in valid):
+                if not messagebox.askyesno(
+                    "覆盖文件", "部分成片已存在，是否覆盖？", parent=win):
+                    return
+
+            cancel_event = threading.Event()
+            for item in result_tree.get_children():
+                result_tree.delete(item)
+            for p in plan:
+                result_tree.insert(
+                    "", tk.END, iid=str(p["index"]),
+                    values=(Path(p["path"]).name, Path(p["out_path"]).name, "待混流"),
+                    tags=[])
+            status_var.set(f"开始混流 {len(valid)} 个成片…")
+            win.update_idletasks()
+
+            def worker() -> None:
+                done = 0
+                failures: list[str] = []
+                for p in plan:
+                    out = p["out_path"]
+                    try:
+                        Path(out).parent.mkdir(parents=True, exist_ok=True)
+                        cmd = build_mux_tracks_cmd(
+                            p["path"], out, ffmpeg,
+                            audio_extras=list(audios), subtitle_extras=list(subs))
+                        rc, stderr = run_ffmpeg_step(cmd, cancel_event)
+                        if rc == 0 and Path(out).is_file():
+                            done += 1
+                            win.after(0, lambda p=p: result_tree.item(
+                                str(p["index"]), tags=["ok"]))
+                        else:
+                            failures.append(f"{Path(out).name}: {(stderr or '')[-200:]}")
+                            win.after(0, lambda p=p: result_tree.item(
+                                str(p["index"]), tags=["bad"]))
+                    except Exception as exc:  # noqa: BLE001
+                        record_exception(exc, f"混流 {Path(out).name}")
+                        failures.append(f"{Path(out).name}: {exc}")
+                        win.after(0, lambda p=p: result_tree.item(
+                            str(p["index"]), tags=["bad"]))
+                win.after(0, lambda: finish(done, failures))
+
+            def finish(done: int, failures: list[str]) -> None:
+                status_var.set(f"完成 {done} 个" + (f"，失败 {len(failures)} 个" if failures else ""))
+                self.append_log(f"音轨/字幕混流：完成 {done} 个"
+                                + (f"，失败 {len(failures)} 个" if failures else ""))
+                if failures:
+                    messagebox.showerror("部分混流失败", "\n".join(failures[:8]), parent=win)
+
+            threading.Thread(target=worker, daemon=True).start()
+
+        btn_row = ttk.Frame(body)
+        btn_row.pack(side=tk.BOTTOM, fill=tk.X, pady=(10, 0))
+        ttk.Button(btn_row, text="关闭", command=win.destroy, width=9).pack(side=tk.RIGHT)
+        ttk.Button(
+            btn_row, text="开始混流", command=start_mux,
+            style="Accent.TButton", width=12,
+        ).pack(side=tk.RIGHT, padx=(0, 8))
+        result_tree.pack(fill=tk.BOTH, expand=True, pady=(10, 0))
+        src_tree.pack(fill=tk.X, pady=(6, 0))
+
+        def _on_close() -> None:
+            self.mux_win = None
             win.destroy()
         win.protocol("WM_DELETE_WINDOW", _on_close)
 
