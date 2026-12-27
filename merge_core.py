@@ -687,6 +687,22 @@ def build_gif_cmd(
     return cmd
 
 
+def plan_timeline_marks(duration: float, count: int = 10) -> list[float]:
+    """把整片时长均分成 ``count`` 个取帧时刻，用于缩略图时间线预览。
+
+    取每段中点（避开首尾关键帧边界）；时长未知（<=0）返回空列表。时刻一律
+    落在 ``[0, duration]`` 内，越界时收敛到结尾。
+    """
+    total = max(0.0, float(duration or 0.0))
+    count = max(1, int(count))
+    if total <= 0:
+        return []
+    if count == 1:
+        return [total * 0.5]
+    step = total / count
+    return [min(total, step * (i + 0.5)) for i in range(count)]
+
+
 # 音轨编码 → 抽取文件扩展名；字幕编码 → 扩展名（仅文本字幕可抽取）。
 _AUDIO_EXTS: dict[str, str] = {
     "aac": "m4a", "mp3": "mp3", "ac3": "ac3", "eac3": "ac3",

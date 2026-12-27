@@ -65,6 +65,7 @@ from merge_core import (
     normalize_timescales,
     parse_canvas_ratio,
     plan_gif_exports,
+    plan_timeline_marks,
     plan_regularize_names,
     plan_clip_exports,
     plan_screenshot_exports,
@@ -2305,6 +2306,102 @@ class VideoMergerApp:
 
         right = ttk.LabelFrame(mid, text="裁剪区间", padding=(8, 6))
         right.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+
+        # 缩略图时间线：选中源视频后后台均分抽帧，悬停看时刻，左键填起点、右键填终点。
+        tl_box = ttk.Frame(right)
+        tl_box.pack(fill=tk.X, pady=(0, 6))
+        tl_canvas = tk.Canvas(tl_box, height=52, highlightthickness=1,
+                              highlightbackground="#d0d0d0")
+        tl_canvas.pack(fill=tk.X)
+        tl_thumbs: dict[str, list[tk.PhotoImage]] = {}
+        tl_marks: dict[str, list[float]] = {}
+        TL_COUNT = 10
+        TL_THUMB_W = 72
+        TL_THUMB_H = 40
+
+        def _tl_draw(src: str) -> None:
+            tl_canvas.delete("all")
+            imgs = tl_thumbs.get(src, [])
+            x = 2
+            for img in imgs:
+                tl_canvas.create_image(x, 2, anchor=tk.NW, image=img)
+                x += TL_THUMB_W + 2
+
+        def _tl_apply(src: str, paths: list[str]) -> None:
+            loaded: list[tk.PhotoImage] = []
+            for png in paths:
+                try:
+                    loaded.append(tk.PhotoImage(file=png))
+                except tk.TclError:
+                    continue
+            tl_thumbs[src] = loaded
+            if current_src[0] == src:
+                _tl_draw(src)
+
+        def _tl_extract(src: str, marks: list[float]) -> None:
+            ffmpeg = find_binary(self.ffmpeg_var.get().strip() or None)
+            if not ffmpeg:
+                return
+            paths: list[str] = []
+            for i, seek in enumerate(marks):
+                out = Path(self._thumb_cache_dir()) / f"tl_{abs(hash(src))}_{i}.png"
+                cmd = [
+                    ffmpeg, "-y", "-loglevel", "error", "-nostdin",
+                    "-ss", f"{seek:.2f}", "-i", src, "-frames:v", "1",
+                    "-vf", f"scale={TL_THUMB_W}:{TL_THUMB_H}:force_original_aspect_ratio=decrease",
+                    "-f", "image2", str(out),
+                ]
+                rc, _ = run_ffmpeg_step(cmd)
+                if rc == 0 and out.is_file():
+                    paths.append(str(out))
+            self.root.after(0, lambda: _tl_apply(src, paths))
+
+        def refresh_timeline() -> None:
+            tl_canvas.delete("all")
+            src = current_src[0]
+            if src is None:
+                return
+            info = info_map.get(src)
+            duration = (info.video_duration or info.duration) if info else 0.0
+            marks = plan_timeline_marks(duration, count=TL_COUNT)
+            tl_marks[src] = marks
+            if not marks:
+                return
+            if src in tl_thumbs:
+                _tl_draw(src)
+                return
+            threading.Thread(target=_tl_extract, args=(src, marks), daemon=True).start()
+
+        def _tl_seek_at(x: float) -> float | None:
+            marks = tl_marks.get(current_src[0], [])
+            if not marks:
+                return None
+            idx = min(len(marks) - 1, max(0, int(x // (TL_THUMB_W + 2))))
+            return marks[idx]
+
+        def _tl_on_motion(event: tk.Event) -> None:
+            seek = _tl_seek_at(event.x)
+            src = current_src[0]
+            if seek is None or src is None:
+                return
+            info = info_map.get(src)
+            fps = (info.time_fps or info.fps or 25.0) if info else 25.0
+            status_var.set(f"时刻 {format_timecode(seek, fps)}")
+
+        def _tl_on_click(event: tk.Event, as_end: bool) -> None:
+            seek = _tl_seek_at(event.x)
+            src = current_src[0]
+            if seek is None or src is None or not rows_by_src.get(src):
+                return
+            info = info_map.get(src)
+            fps = (info.time_fps or info.fps or 25.0) if info else 25.0
+            target_var = rows_by_src[src][0][1] if as_end else rows_by_src[src][0][0]
+            target_var.set(format_timecode(seek, fps))
+
+        tl_canvas.bind("<Motion>", _tl_on_motion)
+        tl_canvas.bind("<Button-1>", lambda e: _tl_on_click(e, False))
+        tl_canvas.bind("<Button-3>", lambda e: _tl_on_click(e, True))
+
         editor = ttk.Frame(right)
         editor.pack(fill=tk.BOTH, expand=True)
 
@@ -2354,8 +2451,11 @@ class VideoMergerApp:
             src_paths.clear()
             info_map.clear()
             rows_by_src.clear()
+            tl_thumbs.clear()
+            tl_marks.clear()
             current_src[0] = None
             clear_editor()
+            tl_canvas.delete("all")
             refresh_src_tree()
 
         add_files_btn.config(command=add_files)
@@ -2378,6 +2478,7 @@ class VideoMergerApp:
                            command=lambda i=idx - 1: remove_interval(i)).pack(side=tk.LEFT, padx=(8, 0))
             ttk.Label(editor, text="开始留空 = 从开头；结束留空 = 到结尾；格式 时:分:秒:帧",
                       style="Hint.TLabel").pack(anchor=tk.W, pady=(4, 0))
+            refresh_timeline()
 
         def add_interval() -> None:
             src = current_src[0]
