@@ -1,7 +1,10 @@
-"""与界面、合并计算无关的纯函数：格式化、时间码解析、文件名提取、大小统计。"""
+"""与界面、合并计算无关的纯函数：格式化、时间码解析、文件名提取、大小统计、自然排序。"""
 
 import csv
+import ctypes
 import io
+import functools
+import os
 import re
 from pathlib import Path
 
@@ -268,3 +271,69 @@ def parse_trims_csv(text: str) -> list[dict]:
         item["start"], item["end"] = round(start, 3), round(end, 3)
         out.append(item)
     return out
+
+
+# ---------------------------------------------------------------- 自然排序
+
+# 「按文件名排序」要和 Windows 资源管理器一致：数字按数值比、扩展名里的
+# 数字不参与主名比较。优先调系统 StrCmpLogicalW，拿不到时退回纯 Python 实现。
+_LOGICAL_CMP = None
+if os.name == "nt":
+    try:
+        _shlwapi = ctypes.WinDLL("shlwapi")
+        _shlwapi.StrCmpLogicalW.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p]
+        _shlwapi.StrCmpLogicalW.restype = ctypes.c_int
+        _LOGICAL_CMP = _shlwapi.StrCmpLogicalW
+    except (OSError, AttributeError):  # pragma: no cover - 老系统兜底
+        _LOGICAL_CMP = None
+
+
+def split_name(text: str) -> tuple[str, str]:
+    """把文件名拆成 (主名, 扩展名)；``.mp4`` 这类以点开头的整体算主名。"""
+    dot = text.rfind(".")
+    if dot <= 0:
+        return text, ""
+    return text[:dot], text[dot:]
+
+
+def natural_key_part(text: str) -> tuple:
+    """把一段文本切成「文本段 / 数字段」交替的可比较键。"""
+    key: list[tuple[int, int, str, str]] = []
+    for part in re.split(r"(\d+)", text):
+        if not part:
+            continue
+        if part.isdigit():
+            key.append((0, int(part), part, ""))
+        else:
+            key.append((1, 0, part.casefold(), part))
+    return tuple(key)
+
+
+def natural_key(text: str) -> tuple:
+    """文件名自然序键：主名与扩展名分开比较。"""
+    stem, ext = split_name(text)
+    return (natural_key_part(stem), natural_key_part(ext))
+
+
+def natural_cmp(a: str, b: str) -> int:
+    """按 Windows 资源管理器的自然序比较两个文件名。"""
+    if _LOGICAL_CMP is not None:
+        result = _LOGICAL_CMP(a, b)
+        if result:
+            return result
+        return (a > b) - (a < b)
+    key_a, key_b = natural_key(a), natural_key(b)
+    return (key_a > key_b) - (key_a < key_b)
+
+
+def natural_cmp_paths(a: str, b: str) -> int:
+    """按文件名自然序比较两个完整路径（同名时按整条路径兜底）。"""
+    result = natural_cmp(Path(a).name, Path(b).name)
+    if result:
+        return result
+    return (a.casefold() > b.casefold()) - (a.casefold() < b.casefold())
+
+
+def sort_paths_naturally(paths: list[str]) -> list[str]:
+    """按文件名自然序返回排序后的副本。"""
+    return sorted(paths, key=functools.cmp_to_key(natural_cmp_paths))

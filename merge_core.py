@@ -18,6 +18,15 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional
 
+from merger.utils import (  # noqa: F401 - 门面再导出，保持 mc./vm. 属性访问兼容
+    natural_cmp,
+    natural_cmp_paths,
+    natural_key,
+    natural_key_part,
+    sort_paths_naturally,
+    split_name,
+)
+
 VIDEO_EXTS = {
     ".mp4", ".mkv", ".mov", ".avi", ".m4v", ".ts", ".webm",
     ".flv", ".wmv", ".mpg", ".mpeg", ".3gp", ".vob",
@@ -52,90 +61,6 @@ def find_binary(name: str, explicit: Optional[str] = None) -> Optional[str]:
         if candidate.is_file():
             return str(candidate)
     return None
-
-
-# ---------------------------------------------------------------- 自然序排序
-#
-# 「按文件名排序」要和用户在 Windows 资源管理器里看到的一致：
-#   剧名.mp4        <  剧名1.mp4      （短的在前）
-#   剧名2.mp4       <  剧名10.mp4     （数字按数值比，不是字典序）
-#   剧名第2集.mp4   <  剧名第一集.mp4 （数字段排在文本段前）
-#   剧名.mp4        <  剧名1-21.mp4   （扩展名里的数字不参与主名比较）
-# 资源管理器用的是 StrCmpLogicalW，直接调它可以省掉一整套近似规则；
-# 拿不到系统 API 时退回纯 Python 实现，保证任何平台都能用。
-_LOGICAL_CMP = None
-if os.name == "nt":
-    try:
-        _shlwapi = ctypes.WinDLL("shlwapi")
-        _shlwapi.StrCmpLogicalW.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p]
-        _shlwapi.StrCmpLogicalW.restype = ctypes.c_int
-        _LOGICAL_CMP = _shlwapi.StrCmpLogicalW
-    except (OSError, AttributeError):  # pragma: no cover - 老系统兜底
-        _LOGICAL_CMP = None
-
-
-def split_name(text: str) -> tuple[str, str]:
-    """把文件名拆成 (主名, 扩展名)。
-
-    ``.mp4`` 这类以点开头的名字（无主名）整体算主名。
-    """
-    dot = text.rfind(".")
-    if dot <= 0:
-        return text, ""
-    return text[:dot], text[dot:]
-
-
-def natural_key_part(text: str) -> tuple:
-    """把一段文本切成「文本段 / 数字段」交替的可比较键。
-
-    - 数字段：先比数值，再比原始写法，前导零多的排前面（a001 < a01 < a1）
-    - 文本段：先忽略大小写，再按原字符串兜底
-    - 数字段整体排在文本段前面（第2集 < 第一集、video2 < videoA）
-    """
-    key: list[tuple[int, int, str, str]] = []
-    for part in re.split(r"(\d+)", text):
-        if not part:
-            continue
-        if part.isdigit():
-            key.append((0, int(part), part, ""))
-        else:
-            key.append((1, 0, part.casefold(), part))
-    return tuple(key)
-
-
-def natural_key(text: str) -> tuple:
-    """文件名自然序键：主名与扩展名分开比较。
-
-    扩展名必须单独比，否则 ``剧名.mp4`` 里的 4 会被当成序号，
-    把 ``剧名1.mp4`` 挤到后面去。
-    """
-    stem, ext = split_name(text)
-    return (natural_key_part(stem), natural_key_part(ext))
-
-
-def natural_cmp(a: str, b: str) -> int:
-    """按 Windows 资源管理器的自然序比较两个文件名。"""
-    if _LOGICAL_CMP is not None:
-        result = _LOGICAL_CMP(a, b)
-        if result:
-            return result
-        # 资源管理器认为两者等价（只是大小写不同）时用原字符串兜底，保证顺序稳定
-        return (a > b) - (a < b)
-    key_a, key_b = natural_key(a), natural_key(b)
-    return (key_a > key_b) - (key_a < key_b)
-
-
-def natural_cmp_paths(a: str, b: str) -> int:
-    """按文件名自然序比较两个完整路径（同名时按整条路径兜底）。"""
-    result = natural_cmp(Path(a).name, Path(b).name)
-    if result:
-        return result
-    return (a.casefold() > b.casefold()) - (a.casefold() < b.casefold())
-
-
-def sort_paths_naturally(paths: list[str]) -> list[str]:
-    """按文件名自然序返回排序后的副本。"""
-    return sorted(paths, key=functools.cmp_to_key(natural_cmp_paths))
 
 
 # ---------------------------------------------------------------- 集号识别
