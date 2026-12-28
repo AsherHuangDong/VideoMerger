@@ -6,6 +6,7 @@ import io
 import functools
 import os
 import re
+import shutil
 from pathlib import Path
 
 from merger.constants import CANVAS_RATIO_CHOICES
@@ -340,3 +341,51 @@ def natural_cmp_paths(a: str, b: str) -> int:
 def sort_paths_naturally(paths: list[str]) -> list[str]:
     """按文件名自然序返回排序后的副本。"""
     return sorted(paths, key=functools.cmp_to_key(natural_cmp_paths))
+
+
+def normalize_path(path: str) -> str:
+    try:
+        return str(Path(path).resolve())
+    except OSError:
+        return path.lower()
+
+
+def check_free_space(target: str, needed_bytes: int) -> tuple[bool, str]:
+    """检查目标盘可用空间是否够放得下输出。"""
+    try:
+        free = shutil.disk_usage(str(Path(target))).free
+    except OSError:
+        return True, ""
+    if needed_bytes <= 0:
+        return True, ""
+    # 流复制时输出大小约等于源大小；重编码时可能略大，留 15% 余量。
+    required = int(needed_bytes * 1.15)
+    if free < required:
+        return False, (
+            f"目标盘空间不足：约需 {format_size(required)}，"
+            f"当前仅剩 {format_size(free)}。请更换输出目录或清理空间。"
+        )
+    return True, ""
+
+
+def cleanup_temps(temps: list[str]) -> None:
+    """清理本轮产生的临时目录/文件；单个失败不中断其余。"""
+    for path in temps:
+        try:
+            candidate = Path(path)
+            if candidate.is_dir():
+                shutil.rmtree(candidate, ignore_errors=True)
+            else:
+                candidate.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def delete_partial_output(output: str) -> None:
+    """删除合并失败后留下的半成品输出文件。"""
+    try:
+        candidate = Path(output)
+        if candidate.is_file():
+            candidate.unlink()
+    except OSError:
+        pass

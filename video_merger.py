@@ -116,8 +116,12 @@ from merger.utils import (
     frames_per_second, format_timecode, timecode_hint, parse_timecode,
     format_size, total_source_size, short_text, task_reason,
     trims_to_csv, parse_trims_csv,
+    normalize_path, check_free_space, cleanup_temps, delete_partial_output,
 )
-from merger.models import MergeTask, task_to_dict, task_from_dict
+from merger.models import (
+    MergeTask, task_to_dict, task_from_dict,
+    task_matches_keyword, task_time_text, in_time_range,
+)
 from merger.config import (
     DEFAULTS, delete_preset, get_presets, load_config, save_config, save_preset,
 )
@@ -3935,21 +3939,7 @@ class VideoMergerApp:
 
     @staticmethod
     def check_free_space(target: str, needed_bytes: int) -> tuple[bool, str]:
-        """检查目标盘可用空间是否够放得下输出。"""
-        try:
-            free = shutil.disk_usage(str(Path(target))).free
-        except OSError:
-            return True, ""
-        if needed_bytes <= 0:
-            return True, ""
-        # 流复制时输出大小约等于源大小；重编码时可能略大，留 15% 余量。
-        required = int(needed_bytes * 1.15)
-        if free < required:
-            return False, (
-                f"目标盘空间不足：约需 {format_size(required)}，"
-                f"当前仅剩 {format_size(free)}。请更换输出目录或清理空间。"
-            )
-        return True, ""
+        return check_free_space(target, needed_bytes)
 
     def choose_output_dir(self) -> None:
         folder = filedialog.askdirectory(
@@ -5596,10 +5586,7 @@ class VideoMergerApp:
 
     @staticmethod
     def _norm_path(path: str) -> str:
-        try:
-            return str(Path(path).resolve())
-        except OSError:
-            return path.lower()
+        return normalize_path(path)
 
     # 仍在队列里跑动的任务状态：这些素材不该再进左侧待合并清单；
     # 已完成 / 失败 / 已取消的属于历史记录，素材允许重新加入下一批。
@@ -7000,16 +6987,7 @@ class VideoMergerApp:
         )
 
     def _task_matches_keyword(self, task: "MergeTask", kw: str) -> bool:
-        """关键字匹配任务名、输出文件名、素材文件名（忽略大小写）。"""
-        kw = (kw or "").strip()
-        if not kw:
-            return True
-        kw_l = kw.lower()
-        hay = " ".join([
-            task.label or "", task.output or "",
-            " ".join(task.names or []),
-        ]).lower()
-        return kw_l in hay
+        return task_matches_keyword(task, kw)
 
     def _newest_first(self, indices: list[int]) -> list[int]:
         """入队时间倒序：后加进来的任务排在上面，恢复队列后也一样。
@@ -7075,22 +7053,10 @@ class VideoMergerApp:
             os.startfile(str(target.parent))  # noqa: S606 - explicit user action
 
     def _task_time_text(self, task: MergeTask) -> str:
-        try:
-            return time.strftime("%m-%d %H:%M", time.localtime(task.created or time.time()))
-        except (OSError, ValueError):
-            return ""
+        return task_time_text(task)
 
     def _in_time_range(self, ts: float, key: str) -> bool:
-        """按时间范围过滤历史记录。"""
-        if key == "今天":
-            now = time.localtime()
-            day = time.localtime(ts or 0)
-            return now[:3] == day[:3]
-        if key == "近7天":
-            return time.time() - (ts or 0) <= 7 * 86400
-        if key == "近30天":
-            return time.time() - (ts or 0) <= 30 * 86400
-        return True
+        return in_time_range(ts, key)
 
     def _filtered_history_indices(self, kw: str, status: str, range_key: str) -> list[int]:
         """按关键字 / 状态 / 时间范围过滤出历史记录下标。"""
@@ -7594,15 +7560,7 @@ class VideoMergerApp:
 
     @staticmethod
     def _cleanup_temps(temps: list[str]) -> None:
-        for path in temps:
-            try:
-                candidate = Path(path)
-                if candidate.is_dir():
-                    shutil.rmtree(candidate, ignore_errors=True)
-                else:
-                    candidate.unlink(missing_ok=True)
-            except OSError:
-                pass
+        cleanup_temps(temps)
 
     # ---------- 输出自检 + 自动删素材 ----------
     def _verify_task_output(self, task: MergeTask) -> tuple[bool, str]:
@@ -7792,14 +7750,9 @@ class VideoMergerApp:
         self.status_var.set(f"完成：{path.name}")
 
     @staticmethod
+    @staticmethod
     def _delete_partial_output(output: str) -> None:
-        """Remove a half-written output file left behind by a failed merge."""
-        try:
-            candidate = Path(output)
-            if candidate.is_file():
-                candidate.unlink()
-        except OSError:
-            pass
+        delete_partial_output(output)
 
     def on_prepare_error(self, exc: Exception, temps: list[str], task: MergeTask | None = None) -> None:
         self._cleanup_temps(temps)

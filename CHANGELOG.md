@@ -14,6 +14,7 @@
 - 打包脚本补 `tkinterdnd2` 数据文件收集（干净机拖拽依赖）；新增 `docs/RELEASE_CHECKLIST.md` 发布校验清单。
 - 控制器批次 0 拆分：界面常量与状态标签纯函数下沉到 `merger/ui_constants.py`，控制器再导出保持兼容。
 - 控制器批次 1 拆分：任务快照序列化（`task_to_dict`/`task_from_dict`）下沉到 `merger/models.py`，控制器保留同名委托方法。
+- 控制器批次 2 拆分：磁盘空间核对、路径归一、临时件清理、历史过滤与时间展示等纯函数下沉到 `merger/utils.py` 与 `merger/models.py`，控制器保留同名委托壳。
 
 ### 已知限制
 

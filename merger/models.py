@@ -119,6 +119,39 @@ def task_to_dict(task: MergeTask) -> dict:
     }
 
 
+def task_matches_keyword(task: MergeTask, kw: str) -> bool:
+    """关键字匹配任务名、输出文件名、素材文件名（忽略大小写）。"""
+    kw = (kw or "").strip()
+    if not kw:
+        return True
+    kw_l = kw.lower()
+    hay = " ".join([
+        task.label or "", task.output or "",
+        " ".join(task.names or []),
+    ]).lower()
+    return kw_l in hay
+
+
+def task_time_text(task: MergeTask) -> str:
+    try:
+        return time.strftime("%m-%d %H:%M", time.localtime(task.created or time.time()))
+    except (OSError, ValueError):
+        return ""
+
+
+def in_time_range(ts: float, key: str) -> bool:
+    """按时间范围过滤历史记录。"""
+    if key == "今天":
+        now = time.localtime()
+        day = time.localtime(ts or 0)
+        return now[:3] == day[:3]
+    if key == "近7天":
+        return time.time() - (ts or 0) <= 7 * 86400
+    if key == "近30天":
+        return time.time() - (ts or 0) <= 30 * 86400
+    return True
+
+
 def task_from_dict(record: dict) -> MergeTask | None:
     """从磁盘字典重建任务；损坏记录返回 None（跳过，不抛错）。"""
     try:
