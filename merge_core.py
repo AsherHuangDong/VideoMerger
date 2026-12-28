@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+import array
 import functools
 import json
 import os
@@ -822,6 +823,67 @@ def detect_candidate_cuts(
     result["scenes"] = parse_scene_points(_run(
         build_scene_detect_cmd(path, ffmpeg, scene_threshold)))
     return result
+
+
+# ---------------------------------------------------------------- 音频波形提取
+# 时间线波形：抽低采样率单声道 PCM，分段取峰值电平；无音频流 / 失败返回空列表。
+WAVEFORM_SEGMENTS = 80
+WAVEFORM_SAMPLE_RATE = 8000
+
+
+def build_waveform_cmd(path: str, ffmpeg: str, pcm_path: str,
+                       sample_rate: int = WAVEFORM_SAMPLE_RATE) -> list[str]:
+    """抽取单声道 PCM(s16le) 到文件，供本地分段算电平；不落回源文件。"""
+    return [
+        ffmpeg, "-nostdin", "-hide_banner", "-i", path,
+        "-vn", "-ac", "1", "-ar", str(int(sample_rate)),
+        "-f", "s16le", "-y", pcm_path,
+    ]
+
+
+def parse_pcm_waveform(raw: bytes, segments: int = WAVEFORM_SEGMENTS) -> list[float]:
+    """解析 int16 LE PCM 为分段峰值电平，归一化到 ``[0, 1]``；空数据返回 []。"""
+    if not raw:
+        return []
+    count = len(raw) // 2
+    if count == 0:
+        return []
+    samples = array.array("h")
+    samples.frombytes(raw[:count * 2])
+    segments = max(1, int(segments))
+    if count <= segments:
+        return [min(1.0, abs(v) / 32768.0) for v in samples]
+    per = count // segments
+    out: list[float] = []
+    for i in range(segments):
+        chunk = samples[i * per:(i + 1) * per]
+        peak = max((abs(v) for v in chunk), default=0)
+        out.append(min(1.0, peak / 32768.0))
+    return out
+
+
+def extract_audio_waveform(
+    path: str,
+    ffmpeg: Optional[str],
+    segments: int = WAVEFORM_SEGMENTS,
+    cancel_event=None,
+) -> list[float]:
+    """抽取源片音频波形电平序列；无音频流 / 不可用 / 失败均返回空列表（空态）。"""
+    if not ffmpeg or not Path(ffmpeg).exists() or not Path(path).exists():
+        return []
+    tmp = tempfile.NamedTemporaryFile(suffix=".pcm", delete=False)
+    tmp.close()
+    cmd = build_waveform_cmd(path, ffmpeg, tmp.name)
+    try:
+        rc, _ = run_ffmpeg_step(cmd, cancel_event=cancel_event)
+        if rc != 0:
+            return []
+        raw = Path(tmp.name).read_bytes()
+        return parse_pcm_waveform(raw, segments)
+    except (OSError, subprocess.SubprocessError, ValueError, EOFError):
+        return []
+    finally:
+        Path(tmp.name).unlink(missing_ok=True)
 
 
 # 音轨编码 → 抽取文件扩展名；字幕编码 → 扩展名（仅文本字幕可抽取）。

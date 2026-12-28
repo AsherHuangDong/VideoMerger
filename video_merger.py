@@ -67,6 +67,7 @@ from merge_core import (
     plan_gif_exports,
     plan_timeline_marks,
     detect_candidate_cuts,
+    extract_audio_waveform,
     plan_regularize_names,
     plan_clip_exports,
     plan_screenshot_exports,
@@ -2312,19 +2313,22 @@ class VideoMergerApp:
         # 缩略图时间线：选中源视频后后台均分抽帧，悬停看时刻，左键填起点、右键填终点。
         tl_box = ttk.Frame(right)
         tl_box.pack(fill=tk.X, pady=(0, 6))
-        tl_canvas = tk.Canvas(tl_box, height=52, highlightthickness=1,
+        tl_canvas = tk.Canvas(tl_box, height=78, highlightthickness=1,
                               highlightbackground="#d0d0d0")
         tl_canvas.pack(fill=tk.X)
         tl_thumbs: dict[str, list[tk.PhotoImage]] = {}
         tl_marks: dict[str, list[float]] = {}
         tl_candidates: dict[str, dict] = {}
+        tl_waveform: dict[str, list[float]] = {}
         TL_COUNT = 10
         TL_THUMB_W = 72
         TL_THUMB_H = 40
+        TL_WAVE_H = 18
         TL_CANDIDATE_H = 10
         TL_COLOR_BLACK = "#2b2b2b"
         TL_COLOR_SILENCE = "#6C8EBF"
         TL_COLOR_SCENE = "#E08A3C"
+        TL_COLOR_WAVE = "#9FB4CC"
 
         def _tl_duration(src: str) -> float:
             info = info_map.get(src)
@@ -2345,14 +2349,39 @@ class VideoMergerApp:
             for img in imgs:
                 tl_canvas.create_image(x, 2, anchor=tk.NW, image=img)
                 x += TL_THUMB_W + 2
+            _tl_draw_waveform(src)
             _tl_draw_candidates(src)
+
+        def _tl_wave_band_y() -> int:
+            return TL_THUMB_H + 2
+
+        def _tl_draw_waveform(src: str) -> None:
+            wave = tl_waveform.get(src)
+            duration = _tl_duration(src)
+            band_y = _tl_wave_band_y()
+            mid = band_y + TL_WAVE_H / 2
+            width = tl_canvas.winfo_width()
+            if width < 10:
+                width = TL_COUNT * (TL_THUMB_W + 2)
+            if not wave or duration <= 0:
+                tl_canvas.create_line(0, mid, width, mid, fill="#d9d9d9", dash=(2, 3))
+                return
+            n = len(wave)
+            slot = width / n
+            for i, level in enumerate(wave):
+                x0 = i * slot
+                x1 = min(width, x0 + slot * 0.7)
+                height = max(1.0, level * (TL_WAVE_H / 2))
+                tl_canvas.create_rectangle(
+                    x0, mid - height, x1, mid + height,
+                    fill=TL_COLOR_WAVE, outline="")
 
         def _tl_draw_candidates(src: str) -> None:
             candidates = tl_candidates.get(src)
             duration = _tl_duration(src)
             if not candidates or duration <= 0:
                 return
-            band_y = TL_THUMB_H + 2
+            band_y = TL_THUMB_H + 2 + TL_WAVE_H + 2
             for seg in candidates.get("black", []):
                 x0 = _tl_x_for(seg["start"], duration)
                 x1 = _tl_x_for(seg["end"], duration)
@@ -2379,6 +2408,15 @@ class VideoMergerApp:
             tl_candidates[src] = detected
             if current_src[0] == src:
                 self.root.after(0, lambda: _tl_draw_candidates(src))
+
+        def _tl_detect_wave(src: str) -> None:
+            ffmpeg = find_binary("ffmpeg", self.ffmpeg_var.get().strip() or None)
+            if not ffmpeg:
+                return
+            wave = extract_audio_waveform(src, ffmpeg)
+            tl_waveform[src] = wave
+            if current_src[0] == src:
+                self.root.after(0, lambda: _tl_draw_waveform(src))
 
         def _tl_apply(src: str, paths: list[str]) -> None:
             loaded: list[tk.PhotoImage] = []
@@ -2426,6 +2464,8 @@ class VideoMergerApp:
                 threading.Thread(target=_tl_extract, args=(src, marks), daemon=True).start()
             if src not in tl_candidates:
                 threading.Thread(target=_tl_detect, args=(src,), daemon=True).start()
+            if src not in tl_waveform:
+                threading.Thread(target=_tl_detect_wave, args=(src,), daemon=True).start()
 
         def _tl_candidate_seek(x: float) -> float | None:
             """点击落在候选标记附近时返回候选时刻；否则返回 None 走缩略图格映射。"""
@@ -2531,6 +2571,7 @@ class VideoMergerApp:
             tl_thumbs.clear()
             tl_marks.clear()
             tl_candidates.clear()
+            tl_waveform.clear()
             current_src[0] = None
             clear_editor()
             tl_canvas.delete("all")
