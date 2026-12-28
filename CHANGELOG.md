@@ -12,6 +12,7 @@
 - 新增 `tests/_fixture.py`：统一项目根定位与 ffmpeg/ffprobe 探测（环境变量 → PATH → 常见解压目录），测试不再写死 `D:\` 绝对路径。
 - 回归入口 `_run_all.py` 改为相对 `__file__` 定位项目根；各测试改用夹具提供的 `FFMPEG`/`FFPROBE`。
 - 打包脚本补 `tkinterdnd2` 数据文件收集（干净机拖拽依赖）；新增 `docs/RELEASE_CHECKLIST.md` 发布校验清单。
+- 控制器批次 0 拆分：界面常量与状态标签纯函数下沉到 `merger/ui_constants.py`，控制器再导出保持兼容。
 
 ### 已知限制
 
