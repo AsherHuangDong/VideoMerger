@@ -58,5 +58,27 @@ check("无附加轨单输入", plain.count("-i") == 1, plain)
 none_cmd = mc.build_mux_tracks_cmd("v.mp4", "o.mp4", FFMPEG, [], [])
 check("空列表等价无附加轨", none_cmd.count("-i") == 1, none_cmd)
 
+# 轨数保留核对：原片 1 音 1 字 + 1 附加音 1 附加字，成片齐全 → 无缺失
+orig = [{"kind": "audio"}, {"kind": "subtitle"}]
+after_ok = [{"kind": "audio"}, {"kind": "audio"}, {"kind": "subtitle"}, {"kind": "subtitle"}]
+check("轨齐全无缺失", mc.missing_track_report(orig, after_ok, 1, 1) == [],
+      mc.missing_track_report(orig, after_ok, 1, 1))
+
+# 丢了一条附加音轨 → 报音轨短缺
+after_lose_audio = [{"kind": "audio"}, {"kind": "subtitle"}, {"kind": "subtitle"}]
+miss_audio = mc.missing_track_report(orig, after_lose_audio, 1, 1)
+check("丢附加音轨有告警", any("音轨" in x for x in miss_audio), miss_audio)
+
+# 丢了字幕 → 报字幕短缺
+after_lose_sub = [{"kind": "audio"}, {"kind": "audio"}, {"kind": "subtitle"}]
+miss_sub = mc.missing_track_report(orig, after_lose_sub, 1, 1)
+check("丢字幕有告警", any("字幕" in x for x in miss_sub), miss_sub)
+
+# 原片无附加轨、成片也无附加轨 → 不误报
+plain_orig = [{"kind": "audio"}]
+plain_after = [{"kind": "audio"}]
+check("无附加轨不误报", mc.missing_track_report(plain_orig, plain_after, 0, 0) == [],
+      mc.missing_track_report(plain_orig, plain_after, 0, 0))
+
 print(f"\n通过 {PASS} 项，失败 {FAIL} 项")
 sys.exit(1 if FAIL else 0)

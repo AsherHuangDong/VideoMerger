@@ -71,6 +71,7 @@ from merge_core import (
     plan_screenshot_exports,
     plan_remux_exports,
     probe_track_streams,
+    missing_track_report,
     track_extract_extension,
     prepare_selective,
     probe,
@@ -3572,6 +3573,9 @@ class VideoMergerApp:
             status_var.set(f"开始混流 {len(valid)} 个成片…")
             win.update_idletasks()
 
+            ffprobe = find_binary(
+                "ffprobe", str(Path(ffmpeg).with_name("ffprobe.exe")) if ffmpeg else None)
+
             def worker() -> None:
                 done = 0
                 failures: list[str] = []
@@ -3584,9 +3588,21 @@ class VideoMergerApp:
                             audio_extras=list(audios), subtitle_extras=list(subs))
                         rc, stderr = run_ffmpeg_step(cmd, cancel_event)
                         if rc == 0 and Path(out).is_file():
-                            done += 1
-                            win.after(0, lambda p=p: result_tree.item(
-                                str(p["index"]), tags=["ok"]))
+                            missing: list[str] = []
+                            if ffprobe:
+                                orig = probe_track_streams(p["path"], ffprobe)
+                                after = probe_track_streams(out, ffprobe)
+                                missing = missing_track_report(
+                                    orig, after, len(audios), len(subs))
+                            if missing:
+                                failures.append(
+                                    f"{Path(out).name}: 附加轨未全部保留（{'，'.join(missing)}）")
+                                win.after(0, lambda p=p: result_tree.item(
+                                    str(p["index"]), tags=["bad"]))
+                            else:
+                                done += 1
+                                win.after(0, lambda p=p: result_tree.item(
+                                    str(p["index"]), tags=["ok"]))
                         else:
                             failures.append(f"{Path(out).name}: {(stderr or '')[-200:]}")
                             win.after(0, lambda p=p: result_tree.item(
@@ -7612,12 +7628,15 @@ class VideoMergerApp:
             )
         except Exception:  # noqa: BLE001 - 自检不因为估算失败而中断
             expected_audio = 0.0
+        source_has_audio = bool(infos) and any(i.audio_codec for i in infos)
         verified, detail = verify_output(
             str(output), ffprobe,
             task.effective_duration or task.expected_duration,
             task.effective_frames or task.expected_frames,
             expected_audio, task.source_gaps,
             ffmpeg=task.ffmpeg,
+            source_has_audio=source_has_audio,
+            check_silence=True,
         )
         # 接缝复核：附加在自检结论之后，只提示可疑接缝，不翻转通过/失败判定。
         try:
@@ -7890,10 +7909,15 @@ class VideoMergerApp:
         self.set_busy(False)
         if ok:
             ffprobe = find_binary("ffprobe", str(Path(self.ffmpeg_var.get()).with_name("ffprobe.exe")))
+            source_has_audio = None
+            if task is not None and task.infos:
+                source_has_audio = any(i.audio_codec for i in task.infos)
             verified, detail = verify_output(
                 output, ffprobe, expected_duration, expected_frames,
                 expected_audio_duration, source_gaps,
                 ffmpeg=self.ffmpeg_var.get(),
+                source_has_audio=source_has_audio,
+                check_silence=True,
             ) if ffprobe else (False, "未找到 ffprobe，跳过自检")
             self.append_log(detail)
             self.status_var.set("合并完成" if verified else "合并完成（自检异常）")

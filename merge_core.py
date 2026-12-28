@@ -819,6 +819,29 @@ def build_mux_tracks_cmd(
     return cmd
 
 
+def missing_track_report(
+    orig_tracks: list[dict],
+    after_tracks: list[dict],
+    extra_audio: int = 0,
+    extra_subtitle: int = 0,
+) -> list[str]:
+    """核对混流后轨数是否达到预期，返回缺失描述列表（空列表 = 轨齐全）。
+
+    ``orig_tracks`` / ``after_tracks`` 为 ``probe_track_streams`` 返回结构；
+    预期音轨数 = 原片音轨数 + 附加音轨数，字幕同理。流复制丢轨时按类别报短缺。
+    """
+    exp_audio = sum(t["kind"] == "audio" for t in orig_tracks) + extra_audio
+    exp_subtitle = sum(t["kind"] == "subtitle" for t in orig_tracks) + extra_subtitle
+    act_audio = sum(t["kind"] == "audio" for t in after_tracks)
+    act_subtitle = sum(t["kind"] == "subtitle" for t in after_tracks)
+    missing: list[str] = []
+    if act_audio < exp_audio:
+        missing.append(f"音轨 {act_audio}/{exp_audio}")
+    if act_subtitle < exp_subtitle:
+        missing.append(f"字幕 {act_subtitle}/{exp_subtitle}")
+    return missing
+
+
 def group_key_for(path: str) -> str:
     """Group key = file stem with the trailing sequence number removed.
 
@@ -1066,6 +1089,49 @@ def decode_error_count(path: str, ffmpeg: Optional[str],
     except (OSError, subprocess.SubprocessError, subprocess.TimeoutExpired):
         return -1
     return len([ln for ln in (result.stderr or "").splitlines() if ln.strip()])
+
+
+# 整段静音判据：峰值音量低于此分贝视为近乎无声。实测 440Hz 有声片峰值约 -16dB，
+# AAC 静音底噪约 -91dB，-60dB 介于两者之间可稳妥区分。
+SILENCE_MAX_DB = -60.0
+
+_VOLUME_RE = re.compile(r"(mean_volume|max_volume):\s*(-?\d+(?:\.\d+)?|-inf)\s*dB")
+
+
+def measure_audio_volume(path: str, ffmpeg: Optional[str],
+                         timeout: float = 180.0) -> tuple[Optional[float], Optional[float]]:
+    """跑 ``volumedetect`` 取成片整体均值 / 峰值音量（dB）。
+
+    返回 ``(mean_db, max_db)``；峰值为 `-inf` 时记为 ``float("-inf")``。
+    ffmpeg 不可用、文件缺失、调用失败或无音频流时对应值为 ``None``，调用方据此跳过静音判定。
+    """
+    if not ffmpeg or not Path(ffmpeg).exists() or not Path(path).exists():
+        return None, None
+    # volumedetect 的均值/峰值统计是 info 级日志，不能用 -v error 抑制，否则取不到音量行。
+    cmd = [
+        ffmpeg, "-nostdin", "-hide_banner",
+        "-i", path, "-af", "volumedetect", "-f", "null", "-",
+    ]
+    try:
+        result = subprocess.run(
+            cmd, capture_output=True, text=True, encoding="utf-8",
+            errors="replace", timeout=timeout, creationflags=no_window_flags(),
+        )
+    except (OSError, subprocess.SubprocessError, subprocess.TimeoutExpired):
+        return None, None
+    mean_db: Optional[float] = None
+    max_db: Optional[float] = None
+    for line in (result.stderr or "").splitlines():
+        match = _VOLUME_RE.search(line)
+        if not match:
+            continue
+        kind, raw = match.group(1), match.group(2)
+        value = float("-inf") if raw == "-inf" else float(raw)
+        if kind == "mean_volume":
+            mean_db = value
+        else:
+            max_db = value
+    return mean_db, max_db
 
 
 def file_size(path: str) -> int:
@@ -2622,6 +2688,8 @@ def verify_output(
     ffmpeg: Optional[str] = None,
     check_decode: bool = False,
     decode_error_threshold: int = 5,
+    source_has_audio: Optional[bool] = None,
+    check_silence: bool = False,
 ) -> tuple[bool, str]:
     """Verify muxed result against the source plan.
 
@@ -2632,11 +2700,10 @@ def verify_output(
     silently drop minutes of audio while video stays correct, which the
     video-only check used to miss.
 
-    ``expected_duration`` / ``expected_frames`` must describe what the sources
-    *actually contain* (not what their containers claim). When some source
-    files are truncated, ``source_gaps`` lists them as
-    ``(文件名, 缺失帧数, 缺失秒数)`` so the report can name the real cause
-    instead of guessing.
+    ``source_has_audio`` 为 True 时，若成片探测不到音轨则判缺音轨；为 False/None 不核对。
+    ``check_silence`` 开启后对成片跑 ``volumedetect``，整段近乎静音（峰值低于
+    ``SILENCE_MAX_DB``）判异常。``expected_duration`` / ``expected_frames`` 必须描述
+    源素材 *实际* 包含的内容；``source_gaps`` 列出被截断的源文件以便归因。
     """
     try:
         info = probe(output, ffprobe)
@@ -2669,12 +2736,22 @@ def verify_output(
             problems.append(
                 f"解码检出 {decode_errors} 处错误（可能存在坏帧/花屏）"
             )
+    if source_has_audio and not info.audio_codec:
+        problems.append("成片缺少音轨（源素材含音频，成片探测不到音频流）")
     if expected_audio_duration > 0 and info.audio_codec:
         audio_delta = abs((info.audio_duration or 0.0) - expected_audio_duration)
         if audio_delta > 2.0:
             problems.append(
                 f"音频时长不符（预期 {expected_audio_duration:.2f} 秒，"
                 f"实际 {info.audio_duration:.2f} 秒，差 {audio_delta:.2f} 秒）"
+            )
+    if check_silence and info.audio_codec and ffmpeg:
+        _mean_db, max_db = measure_audio_volume(output, ffmpeg)
+        if max_db is None:
+            notes.append("音频音量探测跳过（无音频流或探测失败）")
+        elif max_db <= SILENCE_MAX_DB:
+            problems.append(
+                f"成片音频近乎静音（峰值音量 {max_db:.1f} dB，低于 {SILENCE_MAX_DB:.0f} dB）"
             )
     # 源文件本身不完整 —— 这是最常见、也最容易被误诊成"合并出错"的原因。
     if source_gaps:
@@ -2692,13 +2769,17 @@ def verify_output(
             problems.append(gap_note)
         else:
             notes.append(gap_note)
+    subtitle_count = sum(
+        1 for track in probe_track_streams(output, ffprobe) if track["kind"] == "subtitle"
+    )
+    subtitle_label = f"，字幕 {subtitle_count} 条" if subtitle_count else ""
     if problems:
         return False, "；".join(problems)
     tail = ("  ⚠ " + "  ⚠ ".join(notes)) if notes else ""
     return True, (
         f"自检通过：视频 {video_duration:.2f} 秒 / {info.frame_count or '?'} 帧，"
         f"编码 {info.video_codec}，音频 {info.audio_codec or '无'} @ {info.sample_rate or '?'} Hz"
-        + tail
+        f"{subtitle_label}" + tail
     )
 
 

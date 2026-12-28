@@ -40,6 +40,47 @@ def unused_imports(src: str) -> list[tuple[str, str]]:
     return sorted((alias, full) for alias, full in imports.items() if alias not in used)
 
 
+# 控制台工具直调子进程必须带 creationflags=CREATE_NO_WINDOW，避免打包成 windowed
+# exe 后闪黑框；explorer/open/xdg-open 是 GUI 程序，不需要 flag。
+CONSOLE_BINS = ("ffmpeg", "ffprobe", "schtasks", "taskkill", "pwsh", "powershell")
+GUI_BINS = ("explorer", "open", "xdg-open", "start")
+_SUBPROCESS_CALLS = {"run", "Popen", "call", "check_output"}
+
+
+def _subprocess_target(node: ast.Call) -> str | None:
+    if not node.args:
+        return None
+    first = node.args[0]
+    if isinstance(first, ast.List) and first.elts:
+        elt = first.elts[0]
+        if isinstance(elt, ast.Constant) and isinstance(elt.value, str):
+            return Path(elt.value).name.lower()
+    if isinstance(first, ast.Name):
+        return first.id.lower()
+    return None
+
+
+def subprocess_flag_issues(src: str) -> list[str]:
+    """返回未带 creationflags 的控制台子进程调用目标名（泛变量不判定，避免误报）。"""
+    tree = ast.parse(src)
+    issues: list[str] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        if not (isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name)
+                and func.value.id == "subprocess" and func.attr in _SUBPROCESS_CALLS):
+            continue
+        target = _subprocess_target(node)
+        if not target or any(g in target for g in GUI_BINS):
+            continue
+        if not any(c in target for c in CONSOLE_BINS):
+            continue
+        if not any(k.arg == "creationflags" for k in node.keywords):
+            issues.append(target)
+    return issues
+
+
 def main() -> int:
     failures = 0
     for path in SOURCES:
@@ -59,6 +100,9 @@ def main() -> int:
         if unused:
             for alias, full in unused:
                 print(f"~~ 未使用导入 {path.name}: {alias} ({full})")
+        for target in subprocess_flag_issues(src):
+            failures += 1
+            print(f"!! 控制台子进程未带 creationflags: {path.name} -> {target}")
     if failures:
         print(f"\n静态门禁失败：{failures} 个文件编译/解析错误")
         return 1
