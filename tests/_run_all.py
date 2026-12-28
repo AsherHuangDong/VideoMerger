@@ -29,6 +29,7 @@ FILES = [
     "test_history_reprocess.py", "test_intro_outro.py", "test_metadata.py",
     "test_encode_modes.py", "test_gif_export.py", "test_mux_tracks.py", "test_timeline.py",
     "test_verify_output.py", "test_cut_detect.py", "test_waveform.py",
+    "test_compat_tags.py",
 ]
 log = DIR / "tests" / "_all_tests.log"
 lines = []

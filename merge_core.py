@@ -998,6 +998,10 @@ def build_mux_tracks_cmd(
     for _ in subtitle_extras:
         cmd.extend(["-map", f"{input_index}:s?"])
         input_index += 1
+    # 首条音轨 / 字幕标 default：播放器默认选中；缺失流时该标记被忽略。
+    cmd.extend(["-disposition:a:0", "default"])
+    if subtitle_extras:
+        cmd.extend(["-disposition:s:0", "default"])
     cmd.extend(["-c", "copy", dst])
     return cmd
 
@@ -1023,6 +1027,52 @@ def missing_track_report(
     if act_subtitle < exp_subtitle:
         missing.append(f"字幕 {act_subtitle}/{exp_subtitle}")
     return missing
+
+
+# MP4 容器流复制兼容性受限的音频编码（保守口径：直接 -c copy 进 MP4 播放器兼容性差）
+MP4_UNSAFE_AUDIO = {"opus"}
+
+
+def suggest_output_container(tracks: list[dict], preferred: str = "mp4") -> dict:
+    """按各轨编码判断首选容器；不兼容 preferred 时建议 MKV，返回原因清单。
+
+    ``tracks`` 为 ``[{"kind": "audio"/"subtitle", "codec": 编码名}, ...]``。
+    返回 ``{"container": 后缀, "issues": [str]}``；``issues`` 为空表示 preferred
+    容器可容纳。这里只给容器建议，不触发转码。
+    """
+    preferred = (preferred or "mp4").lower().lstrip(".")
+    issues: list[str] = []
+    if preferred == "mp4":
+        for track in tracks:
+            codec = (track.get("codec") or "").lower()
+            kind = track.get("kind")
+            if kind == "audio" and codec in MP4_UNSAFE_AUDIO:
+                issues.append(f"音频 {codec} 不宜流复制进 MP4")
+            elif kind == "subtitle" and codec in _SUBTITLE_IMAGE_CODECS:
+                issues.append(f"图片字幕 {codec} 不能封装进 MP4")
+    if issues:
+        return {"container": "mkv", "issues": issues}
+    return {"container": preferred, "issues": []}
+
+
+_AUDIO_EXT_CODEC = {
+    ".aac": "aac", ".mp3": "mp3", ".flac": "flac", ".opus": "opus",
+    ".ogg": "vorbis", ".m4a": "aac", ".ac3": "ac3", ".eac3": "ac3",
+    ".wav": "pcm_s16le",
+}
+_SUBTITLE_EXT_CODEC = {
+    ".srt": "subrip", ".ass": "ass", ".ssa": "ass", ".vtt": "webvtt",
+    ".pgs": "pgssub", ".sub": "dvd_subtitle",
+}
+
+
+def tracks_from_paths(paths: list[str], kind: str) -> list[dict]:
+    """按文件后缀推断附加轨编码，输出与 ``probe_track_streams`` 对齐的轨结构。"""
+    mapping = _AUDIO_EXT_CODEC if kind == "audio" else _SUBTITLE_EXT_CODEC
+    return [
+        {"kind": kind, "codec": mapping.get(Path(p).suffix.lower(), "")}
+        for p in paths
+    ]
 
 
 def group_key_for(path: str) -> str:
@@ -2191,6 +2241,10 @@ def build_single_reencode_cmd(
             "-x265-params", "repeat-headers=1:aud=1:keyint=" + str(gop)
             + ":min-keyint=" + str(gop) + ":scenecut=0",
         ])
+        # MP4 系容器里 HEVC 打 hvc1 兼容标记（Apple/部分播放器认 hvc1 不认 hev1）；
+        # MKV/WebM 不读该 tag，忽略无害。
+        if Path(output_path).suffix.lower() in {".mp4", ".m4v", ".mov"}:
+            cmd.extend(["-tag:v", "hvc1"])
     elif target_codec == "av1":
         # SVT-AV1 是本机可用的 CPU AV1 编码器（libaom 慢、rav1e 不稳）。
         # preset 8 折中速度/质量；CRF 控制质量，关键帧间隔跟随 GOP。

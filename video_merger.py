@@ -74,6 +74,8 @@ from merge_core import (
     plan_remux_exports,
     probe_track_streams,
     missing_track_report,
+    suggest_output_container,
+    tracks_from_paths,
     track_extract_extension,
     prepare_selective,
     probe,
@@ -3697,21 +3699,29 @@ class VideoMergerApp:
             def worker() -> None:
                 done = 0
                 failures: list[str] = []
+                container_notes: list[str] = []
                 for p in plan:
                     out = p["out_path"]
                     try:
                         Path(out).parent.mkdir(parents=True, exist_ok=True)
+                        orig = probe_track_streams(p["path"], ffprobe) if ffprobe else []
+                        tracks = orig + tracks_from_paths(audios, "audio") + tracks_from_paths(subs, "subtitle")
+                        prefer = Path(out).suffix.lstrip(".") or "mp4"
+                        suggestion = suggest_output_container(tracks, prefer)
+                        if suggestion["container"] != prefer:
+                            out = str(Path(out).with_suffix("." + suggestion["container"]))
+                            p["out_path"] = out
+                            for note in suggestion["issues"]:
+                                container_notes.append(f"{Path(out).name}: {note}，改用 MKV 容器")
                         cmd = build_mux_tracks_cmd(
                             p["path"], out, ffmpeg,
                             audio_extras=list(audios), subtitle_extras=list(subs))
                         rc, stderr = run_ffmpeg_step(cmd, cancel_event)
                         if rc == 0 and Path(out).is_file():
                             missing: list[str] = []
-                            if ffprobe:
-                                orig = probe_track_streams(p["path"], ffprobe)
-                                after = probe_track_streams(out, ffprobe)
-                                missing = missing_track_report(
-                                    orig, after, len(audios), len(subs))
+                            after = probe_track_streams(out, ffprobe) if ffprobe else []
+                            missing = missing_track_report(
+                                orig, after, len(audios), len(subs))
                             if missing:
                                 failures.append(
                                     f"{Path(out).name}: 附加轨未全部保留（{'，'.join(missing)}）")
@@ -3730,12 +3740,14 @@ class VideoMergerApp:
                         failures.append(f"{Path(out).name}: {exc}")
                         win.after(0, lambda p=p: result_tree.item(
                             str(p["index"]), tags=["bad"]))
-                win.after(0, lambda: finish(done, failures))
+                win.after(0, lambda: finish(done, failures, container_notes))
 
-            def finish(done: int, failures: list[str]) -> None:
+            def finish(done: int, failures: list[str], notes: list[str]) -> None:
                 status_var.set(f"完成 {done} 个" + (f"，失败 {len(failures)} 个" if failures else ""))
                 self.append_log(f"音轨/字幕混流：完成 {done} 个"
                                 + (f"，失败 {len(failures)} 个" if failures else ""))
+                for note in notes:
+                    self.append_log(note)
                 if failures:
                     messagebox.showerror("部分混流失败", "\n".join(failures[:8]), parent=win)
 

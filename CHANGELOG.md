@@ -3,6 +3,24 @@
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/) 与语义化版本。
 版本号唯一出处为 `merger/constants.py` 中的 `APP_VERSION`。
 
+## [0.2.4] - 2026-12-28
+
+编码兼容标签与轨 disposition 兜底：HEVC 打 hvc1 标记、混流首轨标 default、不兼容容器自动建议 MKV。
+
+### 新增功能
+
+- **HEVC 兼容标记**：重编码 HEVC 输出 MP4 系容器时打 `hvc1` codec 标记（Apple/部分播放器兼容），MKV/WebM 不强加。
+- **混流 default 标记**：音轨/字幕软封装时为首条音轨、首条字幕标 `default`，播放器默认选中。
+- **容器兼容性预判**：混流前按各轨编码判断目标容器能否容纳；Opus 音频、图片字幕（PGS 等）不宜进 MP4 时自动改用 MKV 容器，并在日志说明原因，只换容器、不自动转码。
+
+### 工程化
+
+- 新增 `tests/test_compat_tags.py`：容器建议规则、后缀→编码推断、default disposition、hvc1 标记的命令断言；真机 ffprobe 核验 HEVC 成片 `codec_tag_string=hvc1`。
+
+### 已知限制
+
+- 容器预判基于常见编码保守规则；FLAC 进 MP4、部分新型封装的兼容性未穷举。WebM/VP9 重编码仍为后续项；音画相对偏移（A/V offset）读数尚未纳入自检。
+
 ## [0.2.3] - 2026-12-28
 
 裁剪页时间线叠加音频波形，与缩略图、候选切点标注同条对齐。

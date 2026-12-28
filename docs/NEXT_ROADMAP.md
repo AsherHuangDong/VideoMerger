@@ -73,7 +73,7 @@
 - **成本 / 风险**：中 / 低。
 - **验收**：波形随源视频加载、按源缓存；悬停时刻与缩略图条一致；无音频轨时显示空态而非报错。
 
-#### A4. 编码兼容性标签与轨 disposition 兜底
+#### A4. 编码兼容性标签与轨 disposition 兜底 ✅ 已完成（0.2.4）
 
 - **问题依据**：元数据已写 title/artist/comment/date，但未处理 MP4 兼容性标记（hvc1/avc1）；混流未给首轨打 default 标记；容器不兼容目前仅靠 FFmpeg 报错。
 - **市面现状**：LosslessCut 会提示 hvc1 标签（Apple 兼容）、language/disposition 标记与无效值告警。
