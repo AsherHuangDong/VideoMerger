@@ -13,7 +13,8 @@ import tkinter as tk
 from pathlib import Path
 
 sys.stdout.reconfigure(encoding="utf-8", line_buffering=True)
-sys.path.insert(0, r"D:\tools\VideoMerger")
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from _fixture import FFMPEG  # noqa: E402
 # 队列持久化隔离：测试各跑各的 tasks.json，不碰真实队列
 import os
 import tempfile
@@ -100,8 +101,6 @@ outdir = tmp / "out"
 outdir.mkdir()
 for name in pair:
     (folder / name).write_bytes(b"")
-
-FFMPEG = r"D:\ffmpeg-8.0.1-full_build\bin\ffmpeg.exe"
 
 
 def fake_info(path):

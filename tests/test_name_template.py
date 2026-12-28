@@ -5,7 +5,8 @@
 """
 import sys
 sys.stdout.reconfigure(encoding="utf-8", line_buffering=True)
-sys.path.insert(0, r"D:\tools\VideoMerger")
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from merge_core import (
     build_series_name,
     build_series_parts,

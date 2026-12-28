@@ -11,7 +11,7 @@ import tkinter as tk
 from pathlib import Path
 
 sys.stdout.reconfigure(encoding="utf-8", line_buffering=True)
-sys.path.insert(0, r"D:\tools\VideoMerger")
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 os.environ["VIDEOMERGER_TASKS"] = os.path.join(
     tempfile.gettempdir(), f"vm_tasks_preview_{os.getpid()}.json")

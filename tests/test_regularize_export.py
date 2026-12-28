@@ -9,7 +9,7 @@ import tempfile
 from pathlib import Path
 
 sys.stdout.reconfigure(encoding="utf-8", line_buffering=True)
-sys.path.insert(0, r"D:\tools\VideoMerger")
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from merge_core import (  # noqa: E402
     build_remux_cmd, build_screenshot_cmd, build_track_extract_cmd,

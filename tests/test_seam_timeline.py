@@ -12,6 +12,7 @@
 2. 重编码后的时长和帧数与源一致（接缝之后没有被压扁）；
 3. ``prepare_selective`` 遇到长度对不上的产物会当场报错，而不是放到成片里。
 """
+from _fixture import FFMPEG, FFPROBE  # noqa: E402
 import dataclasses
 import subprocess
 import sys
@@ -23,8 +24,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 import merge_core as mc
 
-FFMPEG = r"D:\ffmpeg-8.0.1-full_build\bin\ffmpeg.exe"
-FFPROBE = r"D:\ffmpeg-8.0.1-full_build\bin\ffprobe.exe"
+
 
 PASS = 0
 FAIL = 0

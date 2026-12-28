@@ -13,7 +13,8 @@ import tkinter as tk
 from pathlib import Path
 
 sys.stdout.reconfigure(encoding="utf-8", line_buffering=True)
-sys.path.insert(0, r"D:\tools\VideoMerger")
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from _fixture import FFMPEG, FFPROBE  # noqa: E402
 
 os.environ["VIDEOMERGER_TASKS"] = os.path.join(
     tempfile.gettempdir(), f"vm_tasks_cropq_{os.getpid()}.json")
@@ -21,8 +22,8 @@ os.environ["VIDEOMERGER_TASKS"] = os.path.join(
 import video_merger as vm  # noqa: E402
 from merge_core import probe  # noqa: E402
 
-FFMPEG = r"D:\ffmpeg-8.0.1-full_build\bin\ffmpeg.exe"
-FFPROBE = r"D:\ffmpeg-8.0.1-full_build\bin\ffprobe.exe"
+
+
 FPS = 25
 SIZE = 96
 

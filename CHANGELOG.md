@@ -3,6 +3,19 @@
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/) 与语义化版本。
 版本号唯一出处为 `merger/constants.py` 中的 `APP_VERSION`。
 
+## [0.2.5] - 2026-12-28
+
+工程化收尾：测试夹具去硬编码，回归入口与二进制定位脱离本机绝对路径。
+
+### 工程化
+
+- 新增 `tests/_fixture.py`：统一项目根定位与 ffmpeg/ffprobe 探测（环境变量 → PATH → 常见解压目录），测试不再写死 `D:\` 绝对路径。
+- 回归入口 `_run_all.py` 改为相对 `__file__` 定位项目根；各测试改用夹具提供的 `FFMPEG`/`FFPROBE`。
+
+### 已知限制
+
+- 容器预判基于常见编码保守规则；WebM/VP9 重编码仍为后续项；音画相对偏移（A/V offset）读数尚未纳入自检。
+
 ## [0.2.4] - 2026-12-28
 
 编码兼容标签与轨 disposition 兜底：HEVC 打 hvc1 标记、混流首轨标 default、不兼容容器自动建议 MKV。

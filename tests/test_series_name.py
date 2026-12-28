@@ -4,7 +4,8 @@
 """
 import sys
 sys.stdout.reconfigure(encoding="utf-8", line_buffering=True)
-sys.path.insert(0, r"D:\tools\VideoMerger")
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from merge_core import parse_episode_number, build_series_name, group_key_for
 
 # (文件名, 期望集号, 期望剧名)

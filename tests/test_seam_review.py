@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """接缝复核：纯函数判据、跳过分支与合成成片 e2e。"""
 
+from _fixture import FFMPEG, FFPROBE  # noqa: E402
 import subprocess
 import sys
 import tempfile
@@ -10,8 +11,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 import merge_core as mc  # noqa: E402
 
-FFMPEG = r"D:\ffmpeg-8.0.1-full_build\bin\ffmpeg.exe"
-FFPROBE = r"D:\ffmpeg-8.0.1-full_build\bin\ffprobe.exe"
+
 
 PASS = 0
 FAIL = 0

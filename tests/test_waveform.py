@@ -12,14 +12,14 @@ import tempfile
 from pathlib import Path
 
 sys.stdout.reconfigure(encoding="utf-8", line_buffering=True)
-sys.path.insert(0, r"D:\tools\VideoMerger")
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from _fixture import FFMPEG  # noqa: E402
 
 os.environ["VIDEOMERGER_TASKS"] = os.path.join(
     tempfile.gettempdir(), f"vm_tasks_wave_{os.getpid()}.json")
 
 import merge_core as mc  # noqa: E402
 
-FFMPEG = r"D:\ffmpeg-8.0.1-full_build\bin\ffmpeg.exe"
 WORK = Path(tempfile.mkdtemp(prefix="vm_wave_"))
 OKS, FAILS = [], []
 

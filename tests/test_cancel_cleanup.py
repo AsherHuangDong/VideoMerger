@@ -18,6 +18,7 @@ from pathlib import Path
 
 sys.stdout.reconfigure(encoding="utf-8", line_buffering=True)
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from _fixture import FFMPEG, FFPROBE  # noqa: E402
 # 队列持久化隔离：测试各跑各的 tasks.json，不碰真实队列
 import os
 import tempfile
@@ -32,8 +33,8 @@ import video_merger as vm
 # 自动删素材会连测试素材一起删掉（还影响下一轮），测试里一律关掉
 vm.VideoMergerApp._auto_delete_sources = lambda self, task, verified: None
 
-FFMPEG = r"D:\ffmpeg-8.0.1-full_build\bin\ffmpeg.exe"
-FFPROBE = r"D:\ffmpeg-8.0.1-full_build\bin\ffprobe.exe"
+
+
 WORK = Path(r"D:\vm_cancel_test")
 SRC = WORK / "src"
 OUT = WORK / "out"

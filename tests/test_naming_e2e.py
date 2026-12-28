@@ -7,7 +7,8 @@ from pathlib import Path
 
 sys.stdout.reconfigure(encoding="utf-8", line_buffering=True)
 sys.stderr.reconfigure(encoding="utf-8", line_buffering=True)
-sys.path.insert(0, r"D:\tools\VideoMerger")
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from _fixture import FFMPEG, FFPROBE  # noqa: E402
 # 队列持久化隔离：测试各跑各的 tasks.json，不碰真实队列
 import os
 import tempfile
@@ -29,7 +30,7 @@ for f in OUT.glob("*"):
 if not list(SRC.glob("*.mp4")):
     import subprocess
     SRC.mkdir(parents=True, exist_ok=True)
-    ff = r"D:\ffmpeg-8.0.1-full_build\bin\ffmpeg.exe"
+    ff = FFMPEG
     for i in (1, 2, 3):
         subprocess.run([
             ff, "-y", "-loglevel", "error",
@@ -50,8 +51,6 @@ vm.messagebox.askyesno = lambda *a, **k: True
 # 探测必须真实完成：合并前有守卫，素材没体检结果会拦住操作。
 # 这里用同步版替换异步的 start_probe（测试不跑事件循环）。
 import merge_core as _mc
-
-FFPROBE = r"D:\ffmpeg-8.0.1-full_build\bin\ffprobe.exe"
 
 
 def _sync_probe(self):
@@ -193,7 +192,7 @@ dia_src = SRC / "dia"
 dia_src.mkdir(parents=True, exist_ok=True)
 if not list(dia_src.glob("*.mp4")):
     import subprocess
-    ff = r"D:\ffmpeg-8.0.1-full_build\bin\ffmpeg.exe"
+    ff = FFMPEG
     for i in (1, 2, 3):
         subprocess.run([
             ff, "-y", "-loglevel", "error",

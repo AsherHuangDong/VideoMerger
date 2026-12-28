@@ -18,6 +18,8 @@ import tempfile
 import time
 from pathlib import Path
 
+from _fixture import FFMPEG, FFPROBE  # noqa: E402
+
 BASE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(BASE))
 # 队列持久化隔离：测试各跑各的 tasks.json，不碰真实队列
@@ -28,8 +30,7 @@ os.environ["VIDEOMERGER_TASKS"] = os.path.join(
 
 import merge_core as mc  # noqa: E402
 
-FFMPEG = r"D:\ffmpeg-8.0.1-full_build\bin\ffmpeg.exe"
-FFPROBE = r"D:\ffmpeg-8.0.1-full_build\bin\ffprobe.exe"
+
 
 PASS = 0
 FAIL = 0

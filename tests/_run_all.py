@@ -5,7 +5,7 @@ import sys
 from pathlib import Path
 
 PY = sys.executable
-DIR = Path(r"D:\tools\VideoMerger")
+DIR = Path(__file__).resolve().parent.parent
 FILES = [
     "test_trim.py", "test_unify_canvas.py", "test_seam_timeline.py",
     "test_concat_duration.py",

@@ -13,7 +13,8 @@ import tkinter as tk
 from pathlib import Path
 
 sys.stdout.reconfigure(encoding="utf-8", line_buffering=True)
-sys.path.insert(0, r"D:\tools\VideoMerger")
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from _fixture import FFMPEG  # noqa: E402
 # 队列持久化隔离：测试各跑各的 tasks.json，不碰真实队列
 import os
 import tempfile
@@ -66,7 +67,7 @@ for i in (1, 2, 3):
     if not p.exists():
         import subprocess
         subprocess.run([
-            r"D:\ffmpeg-8.0.1-full_build\bin\ffmpeg.exe", "-y", "-loglevel", "error",
+            FFMPEG, "-y", "-loglevel", "error",
             "-f", "lavfi", "-i", "testsrc=size=320x240:rate=25:duration=1",
             "-f", "lavfi", "-i", "sine=frequency=440:duration=1",
             "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
