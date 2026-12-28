@@ -66,6 +66,7 @@ from merge_core import (
     parse_canvas_ratio,
     plan_gif_exports,
     plan_timeline_marks,
+    detect_candidate_cuts,
     plan_regularize_names,
     plan_clip_exports,
     plan_screenshot_exports,
@@ -2316,9 +2317,26 @@ class VideoMergerApp:
         tl_canvas.pack(fill=tk.X)
         tl_thumbs: dict[str, list[tk.PhotoImage]] = {}
         tl_marks: dict[str, list[float]] = {}
+        tl_candidates: dict[str, dict] = {}
         TL_COUNT = 10
         TL_THUMB_W = 72
         TL_THUMB_H = 40
+        TL_CANDIDATE_H = 10
+        TL_COLOR_BLACK = "#2b2b2b"
+        TL_COLOR_SILENCE = "#6C8EBF"
+        TL_COLOR_SCENE = "#E08A3C"
+
+        def _tl_duration(src: str) -> float:
+            info = info_map.get(src)
+            return (info.video_duration or info.duration) if info else 0.0
+
+        def _tl_x_for(seek: float, duration: float) -> float:
+            width = tl_canvas.winfo_width()
+            if width < 10:
+                width = TL_COUNT * (TL_THUMB_W + 2)
+            if duration <= 0:
+                return 0.0
+            return max(0.0, min(float(width), seek / duration * width))
 
         def _tl_draw(src: str) -> None:
             tl_canvas.delete("all")
@@ -2327,6 +2345,40 @@ class VideoMergerApp:
             for img in imgs:
                 tl_canvas.create_image(x, 2, anchor=tk.NW, image=img)
                 x += TL_THUMB_W + 2
+            _tl_draw_candidates(src)
+
+        def _tl_draw_candidates(src: str) -> None:
+            candidates = tl_candidates.get(src)
+            duration = _tl_duration(src)
+            if not candidates or duration <= 0:
+                return
+            band_y = TL_THUMB_H + 2
+            for seg in candidates.get("black", []):
+                x0 = _tl_x_for(seg["start"], duration)
+                x1 = _tl_x_for(seg["end"], duration)
+                tl_canvas.create_rectangle(
+                    x0, band_y, x1, band_y + TL_CANDIDATE_H,
+                    fill=TL_COLOR_BLACK, outline="")
+            for seg in candidates.get("silence", []):
+                x0 = _tl_x_for(seg["start"], duration)
+                x1 = _tl_x_for(seg["end"], duration)
+                tl_canvas.create_rectangle(
+                    x0, band_y, x1, band_y + TL_CANDIDATE_H,
+                    fill=TL_COLOR_SILENCE, outline="")
+            for point in candidates.get("scenes", []):
+                x = _tl_x_for(point, duration)
+                tl_canvas.create_line(
+                    x, band_y, x, band_y + TL_CANDIDATE_H,
+                    fill=TL_COLOR_SCENE, width=2)
+
+        def _tl_detect(src: str) -> None:
+            ffmpeg = find_binary("ffmpeg", self.ffmpeg_var.get().strip() or None)
+            if not ffmpeg:
+                return
+            detected = detect_candidate_cuts(src, ffmpeg)
+            tl_candidates[src] = detected
+            if current_src[0] == src:
+                self.root.after(0, lambda: _tl_draw_candidates(src))
 
         def _tl_apply(src: str, paths: list[str]) -> None:
             loaded: list[tk.PhotoImage] = []
@@ -2370,8 +2422,30 @@ class VideoMergerApp:
                 return
             if src in tl_thumbs:
                 _tl_draw(src)
-                return
-            threading.Thread(target=_tl_extract, args=(src, marks), daemon=True).start()
+            else:
+                threading.Thread(target=_tl_extract, args=(src, marks), daemon=True).start()
+            if src not in tl_candidates:
+                threading.Thread(target=_tl_detect, args=(src,), daemon=True).start()
+
+        def _tl_candidate_seek(x: float) -> float | None:
+            """点击落在候选标记附近时返回候选时刻；否则返回 None 走缩略图格映射。"""
+            src = current_src[0]
+            candidates = tl_candidates.get(src)
+            duration = _tl_duration(src)
+            if not candidates or duration <= 0:
+                return None
+            points: list[float] = list(candidates.get("scenes", []))
+            for seg in candidates.get("black", []) + candidates.get("silence", []):
+                points.extend((seg["start"], seg["end"]))
+            best: tuple[float, float] | None = None
+            for point in points:
+                px = _tl_x_for(point, duration)
+                dist = abs(px - x)
+                if best is None or dist < best[1]:
+                    best = (point, dist)
+            if best and best[1] <= 10:
+                return best[0]
+            return None
 
         def _tl_seek_at(x: float) -> float | None:
             marks = tl_marks.get(current_src[0], [])
@@ -2390,7 +2464,9 @@ class VideoMergerApp:
             status_var.set(f"时刻 {format_timecode(seek, fps)}")
 
         def _tl_on_click(event: tk.Event, as_end: bool) -> None:
-            seek = _tl_seek_at(event.x)
+            seek = _tl_candidate_seek(event.x)
+            if seek is None:
+                seek = _tl_seek_at(event.x)
             src = current_src[0]
             if seek is None or src is None or not rows_by_src.get(src):
                 return
@@ -2454,6 +2530,7 @@ class VideoMergerApp:
             rows_by_src.clear()
             tl_thumbs.clear()
             tl_marks.clear()
+            tl_candidates.clear()
             current_src[0] = None
             clear_editor()
             tl_canvas.delete("all")

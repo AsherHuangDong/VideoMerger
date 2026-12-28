@@ -703,6 +703,127 @@ def plan_timeline_marks(duration: float, count: int = 10) -> list[float]:
     return [min(total, step * (i + 0.5)) for i in range(count)]
 
 
+# ---------------------------------------------------------------- 候选切点检测
+# 黑场 / 静音 / 镜头切换只做候选标记，不自动改切点；阈值均可调，检测失败返回空结果。
+BLACK_DETECT_MIN_D = 0.2    # 黑场最短时长（秒），短于该值的黑屏忽略
+BLACK_PIX_TH = 0.10         # blackdetect 像素亮度阈值
+SILENCE_NOISE_DB = -30.0    # 判定静音的噪声阈值（dB）
+SILENCE_MIN_D = 0.3         # 静音最短时长（秒）
+SCENE_THRESHOLD = 0.4       # 场景切换打分阈值（0~1，越大越严）
+
+_BLACK_RE = re.compile(
+    r"black_start:\s*([\d.]+)\s+black_end:\s*([\d.]+)"
+    r"(?:\s+black_duration:\s*([\d.]+))?")
+_SILENCE_START_RE = re.compile(r"silence_start:\s*([\d.]+)")
+_SILENCE_END_RE = re.compile(
+    r"silence_end:\s*([\d.]+)(?:\s*\|\s*silence_duration:\s*([\d.]+))?")
+_SCENE_RE = re.compile(r"pts_time:\s*([\d.]+)")
+
+
+def parse_black_segments(text: str) -> list[dict]:
+    """解析 blackdetect 输出，返回 ``[{start, end, duration}]``，按起点升序。"""
+    segments: list[dict] = []
+    for match in _BLACK_RE.finditer(text or ""):
+        start, end = float(match.group(1)), float(match.group(2))
+        duration = float(match.group(3)) if match.group(3) else max(0.0, end - start)
+        if end > start:
+            segments.append({"start": start, "end": end, "duration": duration})
+    segments.sort(key=lambda item: item["start"])
+    return segments
+
+
+def parse_silence_segments(text: str) -> list[dict]:
+    """解析 silencedetect 输出，配对 silence_start / silence_end，返回静音段列表。"""
+    segments: list[dict] = []
+    pending: Optional[float] = None
+    for line in (text or "").splitlines():
+        start_match = _SILENCE_START_RE.search(line)
+        if start_match:
+            pending = float(start_match.group(1))
+            continue
+        end_match = _SILENCE_END_RE.search(line)
+        if end_match and pending is not None:
+            end = float(end_match.group(1))
+            duration = float(end_match.group(2)) if end_match.group(2) else max(0.0, end - pending)
+            if end > pending:
+                segments.append({"start": pending, "end": end, "duration": duration})
+            pending = None
+    segments.sort(key=lambda item: item["start"])
+    return segments
+
+
+def parse_scene_points(text: str) -> list[float]:
+    """解析 showinfo 输出的命中帧时刻，返回去重升序的镜头切换点列表。"""
+    points = [float(m.group(1)) for m in _SCENE_RE.finditer(text or "")]
+    return sorted(set(points))
+
+
+def build_blackdetect_cmd(path: str, ffmpeg: str,
+                          min_d: float = BLACK_DETECT_MIN_D,
+                          pix_th: float = BLACK_PIX_TH) -> list[str]:
+    """黑场检测命令：blackdetect 滤镜，结果写 stderr，不落盘。"""
+    return [
+        ffmpeg, "-nostdin", "-hide_banner", "-i", path,
+        "-vf", f"blackdetect=d={max(0.05, min_d):.2f}:pix_th={pix_th:.2f}",
+        "-an", "-f", "null", "-",
+    ]
+
+
+def build_silencedetect_cmd(path: str, ffmpeg: str,
+                            noise_db: float = SILENCE_NOISE_DB,
+                            min_d: float = SILENCE_MIN_D) -> list[str]:
+    """静音检测命令：silencedetect 滤镜，结果写 stderr，不落盘。"""
+    return [
+        ffmpeg, "-nostdin", "-hide_banner", "-i", path,
+        "-af", f"silencedetect=noise={noise_db:.1f}dB:d={max(0.05, min_d):.2f}",
+        "-vn", "-f", "null", "-",
+    ]
+
+
+def build_scene_detect_cmd(path: str, ffmpeg: str,
+                           threshold: float = SCENE_THRESHOLD) -> list[str]:
+    """镜头切换检测命令：select 场景打分 + showinfo，命中帧时刻写 stderr。"""
+    return [
+        ffmpeg, "-nostdin", "-hide_banner", "-i", path,
+        "-vf", f"select='gt(scene,{threshold:.2f})',showinfo",
+        "-an", "-f", "null", "-",
+    ]
+
+
+def detect_candidate_cuts(
+    path: str,
+    ffmpeg: Optional[str],
+    cancel_event=None,
+    min_black_d: float = BLACK_DETECT_MIN_D,
+    min_silence_d: float = SILENCE_MIN_D,
+    silence_db: float = SILENCE_NOISE_DB,
+    scene_threshold: float = SCENE_THRESHOLD,
+) -> dict[str, list]:
+    """跑黑场 / 静音 / 镜头切换三类检测，汇总候选切点。
+
+    返回 ``{"black": [...], "silence": [...], "scenes": [...]}``；任一检测不可用或
+    失败，对应类别返回空列表，不抛异常。检测只读源文件、不回写切点。
+    """
+    result: dict[str, list] = {"black": [], "silence": [], "scenes": []}
+    if not ffmpeg or not Path(ffmpeg).exists() or not Path(path).exists():
+        return result
+
+    def _run(cmd: list[str]) -> str:
+        try:
+            rc, stderr = run_ffmpeg_step(cmd, cancel_event=cancel_event)
+            return stderr if rc == 0 else ""
+        except (OSError, subprocess.SubprocessError, subprocess.TimeoutExpired):
+            return ""
+
+    result["black"] = parse_black_segments(_run(
+        build_blackdetect_cmd(path, ffmpeg, min_black_d)))
+    result["silence"] = parse_silence_segments(_run(
+        build_silencedetect_cmd(path, ffmpeg, silence_db, min_silence_d)))
+    result["scenes"] = parse_scene_points(_run(
+        build_scene_detect_cmd(path, ffmpeg, scene_threshold)))
+    return result
+
+
 # 音轨编码 → 抽取文件扩展名；字幕编码 → 扩展名（仅文本字幕可抽取）。
 _AUDIO_EXTS: dict[str, str] = {
     "aac": "m4a", "mp3": "mp3", "ac3": "ac3", "eac3": "ac3",
