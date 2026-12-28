@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     将 VideoMerger 打包为单文件 Windows 可执行程序（PyInstaller onefile）。
 

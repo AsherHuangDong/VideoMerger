@@ -142,6 +142,42 @@ if os.name == "nt":
 # 否则 GUI 里看到的顺序和分组后的拼接顺序会对不上。
 
 
+def _make_check_indicator_images(
+    border: str, inner: str, fill: str, mark: str, size: int = 18
+) -> tuple[tk.PhotoImage, tk.PhotoImage]:
+    """生成勾选框「未选 / 选中」两张自绘图。
+
+    clam 主题默认选中态在框内画一个叉号，容易被读成「关闭」；这里用图片
+    element 替换默认 indicator：未选为空心框，选中为主色块加对勾。
+    """
+    off = tk.PhotoImage(width=size, height=size)
+    for y in range(size):
+        for x in range(size):
+            edge = x == 0 or y == 0 or x == size - 1 or y == size - 1
+            off.put(border if edge else inner, (x, y))
+    on = tk.PhotoImage(width=size, height=size)
+    for y in range(size):
+        for x in range(size):
+            on.put(fill, (x, y))
+    # 对勾折线：左下 → 折点 → 右上，粗 2px
+    seg = [(4, 10), (7, 13), (14, 5)]
+    for (x1, y1), (x2, y2) in zip(seg, seg[1:]):
+        steps = max(abs(x2 - x1), abs(y2 - y1)) + 1
+        for i in range(steps):
+            t = i / (steps - 1) if steps > 1 else 0
+            x = round(x1 + (x2 - x1) * t)
+            y = round(y1 + (y2 - y1) * t)
+            for dx in (0, 1):
+                for dy in (0, 1):
+                    if 0 <= x + dx < size and 0 <= y + dy < size:
+                        on.put(mark, (x + dx, y + dy))
+    return off, on
+
+
+# ttk 勾选 indicator element 的全局递增序号（进程内跨窗口/实例唯一）。
+_CHECK_EL_COUNTER = 0
+
+
 class VideoMergerApp:
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
@@ -357,6 +393,21 @@ class VideoMergerApp:
         s.map("Accent.TButton", background=[("active", "#135C5B"), ("disabled", "#bcd6d5")])
         s.configure("TEntry", fieldbackground=field, foreground=fg, bordercolor=border)
         s.configure("TCombobox", fieldbackground=field, foreground=fg, bordercolor=border)
+        # 自绘勾选 indicator：clam 默认选中态画叉号易被误读为关闭。
+        # ttk 元素表在进程内跨窗口/实例全局共享，这里用模块级递增计数器
+        # 给每次重建分配唯一 element 名（ttk 不允许同名 element 重复创建）；
+        # 图片挂到实例上避免被 GC；未选=空心框，选中=主色块+白勾。
+        global _CHECK_EL_COUNTER
+        _CHECK_EL_COUNTER += 1
+        _off, _on = _make_check_indicator_images(border, field, accent, "#ffffff")
+        self._check_imgs = (_off, _on)
+        _check_el = f"check.ind.{_CHECK_EL_COUNTER}"
+        s.element_create(_check_el, "image", _off, ("selected", _on), ("disabled", _off))
+        s.layout("TCheckbutton", [
+            (_check_el, {"side": "left", "sticky": ""}),
+            ("TCheckbutton.padding", {"side": "left", "sticky": "nswe",
+             "children": [("TCheckbutton.label", {"sticky": ""})]}),
+        ])
         s.configure("TCheckbutton", background=bg, foreground=fg)
         s.configure("TRadiobutton", background=bg, foreground=fg)
         s.configure("TLabelframe", background=bg, foreground=fg)
@@ -856,8 +907,28 @@ class VideoMergerApp:
         nb = ttk.Notebook(win)
         nb.pack(fill=tk.BOTH, expand=True, padx=12, pady=10)
 
-        p1 = ttk.Frame(nb, padding=10)
-        nb.add(p1, text="常规")
+        # 常规页五组内容较长，包一层 Canvas 滚动区，避免在默认窗口高度下被裁掉。
+        p1_host = ttk.Frame(nb)
+        nb.add(p1_host, text="常规")
+        _p1_canvas = tk.Canvas(p1_host, highlightthickness=0)
+        _p1_sb = ttk.Scrollbar(p1_host, orient="vertical", command=_p1_canvas.yview)
+        _p1_canvas.configure(yscrollcommand=_p1_sb.set)
+        _p1_sb.pack(side=tk.RIGHT, fill=tk.Y)
+        _p1_canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        p1 = ttk.Frame(_p1_canvas, padding=10)
+        _p1_win = _p1_canvas.create_window((0, 0), window=p1, anchor="nw")
+        p1.bind("<Configure>",
+                lambda e: _p1_canvas.configure(scrollregion=_p1_canvas.bbox("all")))
+        _p1_canvas.bind("<Configure>",
+                        lambda e: _p1_canvas.itemconfigure(_p1_win, width=e.width))
+
+        def _p1_wheel(e: tk.Event) -> None:
+            _p1_canvas.yview_scroll(-1 if e.delta > 0 else 1, "units")
+
+        _p1_canvas.bind("<Enter>",
+                        lambda e: _p1_canvas.bind_all("<MouseWheel>", _p1_wheel))
+        _p1_canvas.bind("<Leave>",
+                        lambda e: _p1_canvas.unbind_all("<MouseWheel>"))
 
         def _group(title: str) -> ttk.LabelFrame:
             box = ttk.LabelFrame(p1, text=title, padding=(10, 8))
