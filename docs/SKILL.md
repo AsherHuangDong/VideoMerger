@@ -1,0 +1,40 @@
+# VideoMerger 技能说明（docs 副本）
+
+> 本文件是本地技能目录 `videomerger-tool/SKILL.md` 在仓库内的同步副本，便于在代码仓库里查阅护栏约定。
+> 完整参考（架构、音画同步、测试发布清单）以本地技能目录 `references/` 为准。
+
+## 定位
+
+Windows 桌面批量视频工具：FFmpeg 流复制无损拼接优先，参数不合规自动重编码兜底；附带片段裁剪/替换、按剧名+集数命名、批量规整命名、多段裁剪导出、抽帧、转封装、音轨/字幕抽取、队列与历史记录。全部处理在本地，不上传服务器。
+
+## 固定环境
+
+- 项目根：`D:\tools\VideoMerger`
+- Python 3.12 解释器（PATH 上的 python 不可用）：`C:\Users\黄东\AppData\Local\Programs\Python\Python312\python.exe`
+- FFmpeg：`D:\ffmpeg-8.0.1-full_build\bin\ffmpeg.exe`，`ffprobe.exe` 同目录
+- Git：`https://github.com/AsherHuangDong/VideoMerger.git`，分支 `main`，public
+- 依赖：核心仅标准库（tkinter）；`tkinterdnd2` 为可选拖入库
+
+## 界面交互护栏（0.2.6 / 0.2.7 落地，勿回退）
+
+- **勾选选中态自绘**：clam 主题默认选中态画叉号，易误读为「关闭」。主题层重写 TCheckbutton layout + 自绘 image element：未选空心框、选中主色块+白勾、禁用淡灰勾；模块级计数器 `_CHECK_EL_COUNTER` 生成唯一 element 名 `check.ind.{n}`，同名二次 `element_create` 抛 TclError；图片挂实例 `self._check_imgs` 防 GC。单选按钮圆点未改。常规页与性能页（深度体检 / SSD 工作区 / 批次归档）共用同一套。
+- **历史空态**：0 条记录时表格区居中引导文案；「清理已完成」「清空历史」等批量/清理按钮无历史时置灰。
+- **破坏性操作护栏**：移除记录 / 清空历史 / 清理已完成二次确认，写明影响条数与不可撤销；已生成成片不删。
+- **合并模式回显**：开始合并旁实时回显当前模式与取舍——零损失=不重编码最快；H264 兼容性好；H265 更小；AV1 更小但更慢；播放列表仅引用清单。
+- **术语可读性**：「规整命名」→「按模板重命名」、「截图抽取」→「抽帧导出」；按钮补悬停 tooltip。
+- **设置分组**：常规页按「路径 / 输出行为 / 画质与画面 / 命名 / 片头片尾」分组，包 Canvas 滚动容器。
+- **按钮自适应宽度**：clam `TButton` 默认 `width=-11` 固定最小宽，窄窗口右端被裁；根因在主题层，须 `s.configure("TButton", ..., width=0)`，单实例 `width=0` 无效。
+
+## 内核护栏（勿回退）
+
+- concat 清单段时长锚定**视频流真实时长**，不取 `max(视频,音频)`，不让 demuxer 按容器时长铺段；视频链与音频链同一套段时长基准。
+- 裁剪闭区间 `[start, end]`，起止两帧都保留；拼接/替换内部切片仍用半开区间保接缝。起止可只填一侧。
+- 复制视频流保持 `-fps_mode passthrough`，不走 CFR 重采样；重编码/remux 产物重新 probe 时长与帧数。
+- 测试用临时目录 + `VIDEOMERGER_TASKS` 隔离队列文件；`config.json`、`tasks.json` 不入库。
+
+## 发版与分发
+
+- 打包：`pwsh scripts/build_release.ps1`，PyInstaller onefile + windowed；版本号唯一出处 `merger/constants.py` 的 `APP_VERSION`。
+- `dist/`、`build/`、`*.spec`、`config.json`、`tasks.json` 均 gitignore，**exe 不进 git**。
+- 分发入口为 GitHub Release：上传 `VideoMerger-<version>.exe` 与同名 `.sha256`；说明写明 Windows 10+、需 ffmpeg/ffprobe（或设置里指定路径）。
+- 发版前在临时目录新 clone 一份，照 README 三条跑法从零实测并贴命令输出；README 跑不通先改 README 或补脚本。
