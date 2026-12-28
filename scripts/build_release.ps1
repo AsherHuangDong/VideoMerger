@@ -36,12 +36,13 @@ if (-not (Test-Path $Python)) {
 $Version = (& $Python -c "from merger.constants import APP_VERSION; print(APP_VERSION)").Trim()
 Write-Host "==> 打包 VideoMerger v$Version"
 
-# 可选依赖：装了就隐藏导入，没装照常打包。
+# 可选依赖：装了就隐藏导入并收集其 tcl/tk 数据文件，没装照常打包。
 $HasDnd2 = (& $Python -c "import importlib.util; print(bool(importlib.util.find_spec('tkinterdnd2')))").Trim()
 $Hidden = @()
 if ($HasDnd2 -eq "True") {
     $Hidden += "--hidden-import", "tkinterdnd2"
-    Write-Host "==> 检测到可选依赖 tkinterdnd2，已加入隐藏导入"
+    $Hidden += "--collect-data", "tkinterdnd2"
+    Write-Host "==> 检测到可选依赖 tkinterdnd2，已加入隐藏导入与数据收集"
 }
 
 $Icon = Join-Path $Root "VideoMerger.ico"
