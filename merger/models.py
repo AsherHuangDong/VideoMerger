@@ -3,6 +3,7 @@
 import threading
 import time
 from dataclasses import dataclass, field
+from pathlib import Path
 
 
 @dataclass(eq=False)
@@ -70,3 +71,110 @@ class MergeTask:
     protected_paths: list[str] = field(default_factory=list)
     # 成片容器元数据标签（title/artist/comment/date），空字典=不写标签
     metadata: dict = field(default_factory=dict)
+
+
+def task_to_dict(task: MergeTask) -> dict:
+    """把任务快照序列化为可落盘的字典（探测结果 infos 不落盘）。"""
+    return {
+        "paths": list(task.paths),
+        "names": list(task.names),
+        "output": task.output,
+        "mode": task.mode,
+        "crf": task.crf,
+        "preset": task.preset,
+        "use_nvenc": task.use_nvenc,
+        "base_spec": dict(task.base_spec or {}),
+        "reencoded": list(task.reencoded or []),
+        "flags": [[bool(flag), str(reason)] for flag, reason in (task.flags or [])],
+        "source_size": task.source_size,
+        "expected_duration": task.expected_duration,
+        "expected_frames": task.expected_frames,
+        "ssd_enabled": task.ssd_enabled,
+        "ssd_dir": task.ssd_dir,
+        "ffmpeg": task.ffmpeg,
+        "ffprobe": task.ffprobe,
+        "source_gaps": [[str(name), int(frames), float(secs)]
+                        for name, frames, secs in (task.source_gaps or [])],
+        "label": task.label,
+        "status": task.status,
+        "progress": task.progress,
+        "error": task.error,
+        "created": task.created,
+        "verified": task.verified,
+        "verify_detail": task.verify_detail,
+        "trims": [[float(pair[0] or 0.0), float(pair[1] or 0.0)]
+                  for pair in (task.trims or [])],
+        "trim_mode": task.trim_mode,
+        "effective_duration": task.effective_duration,
+        "effective_frames": task.effective_frames,
+        "is_replace": task.is_replace,
+        "kind": task.kind,
+        "clip_plan": list(task.clip_plan or []),
+        "add_back": task.add_back,
+        "scale_mode": task.scale_mode,
+        "unify_canvas": task.unify_canvas,
+        "canvas_ratio": task.canvas_ratio,
+        "protected_paths": list(task.protected_paths or []),
+        "metadata": dict(task.metadata or {}),
+    }
+
+
+def task_from_dict(record: dict) -> MergeTask | None:
+    """从磁盘字典重建任务；损坏记录返回 None（跳过，不抛错）。"""
+    try:
+        paths = [str(path) for path in (record.get("paths") or []) if str(path).strip()]
+        if not paths:
+            return None
+        names = [str(name) for name in (record.get("names") or [])]
+        if len(names) != len(paths):
+            names = [Path(path).name for path in paths]
+        return MergeTask(
+            paths=paths,
+            names=names,
+            output=str(record.get("output") or ""),
+            mode=str(record.get("mode") or "lossless"),
+            crf=int(record.get("crf") or 16),
+            preset=str(record.get("preset") or "medium"),
+            use_nvenc=bool(record.get("use_nvenc")),
+            base_spec=dict(record.get("base_spec") or {}),
+            reencoded=[int(i) for i in (record.get("reencoded") or [])],
+            flags=[(bool(item[0]), str(item[1])) for item in (record.get("flags") or [])
+                   if len(item) == 2],
+            infos=[],  # 探测结果不落盘：开工前按当前硬盘状态重新读
+            source_size=int(record.get("source_size") or 0),
+            expected_duration=float(record.get("expected_duration") or 0.0),
+            expected_frames=int(record.get("expected_frames") or 0),
+            ssd_enabled=bool(record.get("ssd_enabled")),
+            ssd_dir=str(record.get("ssd_dir") or ""),
+            ffmpeg=str(record.get("ffmpeg") or ""),
+            ffprobe=str(record.get("ffprobe") or ""),
+            source_gaps=[(str(item[0]), int(item[1]), float(item[2]))
+                         for item in (record.get("source_gaps") or []) if len(item) == 3],
+            label=str(record.get("label") or Path(paths[0]).name),
+            status=str(record.get("status") or "排队中"),
+            progress=float(record.get("progress") or 0.0),
+            error=str(record.get("error") or ""),
+            created=float(record.get("created") or time.time()),
+            verified=bool(record.get("verified")),
+            verify_detail=str(record.get("verify_detail") or ""),
+            trims=[(float(item[0] or 0.0), float(item[1] or 0.0))
+                   for item in (record.get("trims") or []) if isinstance(item, (list, tuple))
+                   and len(item) == 2],
+            trim_mode=str(record.get("trim_mode") or "copy"),
+            effective_duration=float(record.get("effective_duration") or 0.0),
+            effective_frames=int(record.get("effective_frames") or 0),
+            is_replace=bool(record.get("is_replace")),
+            kind=str(record.get("kind") or "merge"),
+            clip_plan=[dict(item) for item in (record.get("clip_plan") or [])
+                       if isinstance(item, dict)],
+            add_back=bool(record.get("add_back")),
+            scale_mode=str(record.get("scale_mode") or "plain"),
+            # 老队列文件没有这个键：按开启处理（那时统一画面的批次
+            # 本身已经写进了 base_spec，这里只是补一个开关）
+            unify_canvas=bool(record.get("unify_canvas", True)),
+            canvas_ratio=str(record.get("canvas_ratio") or "auto"),
+            protected_paths=[str(p) for p in (record.get("protected_paths") or [])],
+            metadata=dict(record.get("metadata") or {}) if isinstance(record.get("metadata"), dict) else {},
+        )
+    except (TypeError, ValueError, KeyError):
+        return None

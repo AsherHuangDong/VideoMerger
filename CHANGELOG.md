@@ -13,6 +13,7 @@
 - 回归入口 `_run_all.py` 改为相对 `__file__` 定位项目根；各测试改用夹具提供的 `FFMPEG`/`FFPROBE`。
 - 打包脚本补 `tkinterdnd2` 数据文件收集（干净机拖拽依赖）；新增 `docs/RELEASE_CHECKLIST.md` 发布校验清单。
 - 控制器批次 0 拆分：界面常量与状态标签纯函数下沉到 `merger/ui_constants.py`，控制器再导出保持兼容。
+- 控制器批次 1 拆分：任务快照序列化（`task_to_dict`/`task_from_dict`）下沉到 `merger/models.py`，控制器保留同名委托方法。
 
 ### 已知限制
 
