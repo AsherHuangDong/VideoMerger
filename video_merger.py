@@ -563,18 +563,22 @@ class VideoMergerApp:
         self.clear_btn = ttk.Button(bar1, text="清空", command=self.clear_files)
         self.clear_btn.pack(side=tk.LEFT, padx=6)
         ttk.Separator(bar1, orient=tk.VERTICAL).pack(side=tk.LEFT, fill=tk.Y, padx=6)
-        self.sort_name_btn = ttk.Button(bar1, text="按文件名排序", command=self.sort_by_name)
+        self.sort_name_btn = ttk.Button(bar1, text="文件名排序", command=self.sort_by_name)
         self.sort_name_btn.pack(side=tk.LEFT)
-        self.sort_time_btn = ttk.Button(bar1, text="按时间排序（新→旧）", command=self.sort_by_mtime)
+        self.sort_time_btn = ttk.Button(bar1, text="时间排序(新→旧)", command=self.sort_by_mtime)
         self.sort_time_btn.pack(side=tk.LEFT, padx=6)
-        self.regularize_btn = ttk.Button(bar1, text="规整命名", command=self.open_regularize_names, width=9)
+        self.regularize_btn = ttk.Button(bar1, text="按模板重命名", command=self.open_regularize_names, width=11)
         self.regularize_btn.pack(side=tk.LEFT, padx=6)
-        self.screenshot_btn = ttk.Button(bar1, text="截图抽取", command=self.open_screenshot_export, width=9)
+        self._attach_tip(self.regularize_btn, "按命名模板批量重命名素材文件；先预览对照表，不改动已合并的成片")
+        self.screenshot_btn = ttk.Button(bar1, text="抽帧导出", command=self.open_screenshot_export, width=10)
         self.screenshot_btn.pack(side=tk.LEFT, padx=6)
-        self.remux_btn = ttk.Button(bar1, text="转封装", command=self.open_remux_export, width=9)
+        self._attach_tip(self.screenshot_btn, "批量抽取指定时间点的封面/截图，导出到素材所在目录")
+        self.remux_btn = ttk.Button(bar1, text="转封装", command=self.open_remux_export, width=8)
         self.remux_btn.pack(side=tk.LEFT, padx=6)
+        self._attach_tip(self.remux_btn, "不重新编码，只把素材换到 MP4 / MKV 等容器封装")
         self.gif_btn = ttk.Button(bar1, text="GIF 导出", command=self.open_gif_export, width=9)
         self.gif_btn.pack(side=tk.LEFT, padx=6)
+        self._attach_tip(self.gif_btn, "把选中片段导出为 GIF 动图")
         self.thumbs_cb = ttk.Checkbutton(
             bar1, text="缩略图", variable=self.thumbs_enabled,
             command=self.toggle_thumbs,
@@ -583,12 +587,10 @@ class VideoMergerApp:
         ttk.Separator(bar1, orient=tk.VERTICAL).pack(side=tk.LEFT, fill=tk.Y, padx=6)
         self.recheck_btn = ttk.Button(bar1, text="重新体检", command=lambda: self.start_probe(force=True), width=9)
         self.recheck_btn.pack(side=tk.LEFT)
+        self._attach_tip(self.recheck_btn, "强制重新探测时长 / 分辨率 / 编码，不沿用本次缓存结果")
         self.skip_bad_btn = ttk.Button(bar1, text="跳过坏文件", command=self.skip_bad_files, width=10)
         self.skip_bad_btn.pack(side=tk.LEFT, padx=6)
-        self.deep_probe_cb = ttk.Checkbutton(
-            bar1, text="深度体检（逐包校验）", variable=self.deep_probe_var,
-        )
-        self.deep_probe_cb.pack(side=tk.LEFT, padx=(8, 0))
+        self._attach_tip(self.skip_bad_btn, "体检不通过的坏文件不参与合并")
         # 体检状态提示：未完成时明确告诉用户为什么不能合并
         self.probe_hint_label = ttk.Label(bar1, textvariable=self.probe_hint_var, style="Hint.TLabel")
         self.probe_hint_label.pack(side=tk.RIGHT)
@@ -620,6 +622,8 @@ class VideoMergerApp:
         self.browse_output_btn = ttk.Button(bar2, text="浏览", command=self.choose_output, width=6)
         self.browse_output_btn.pack(side=tk.LEFT)
         ttk.Separator(bar2, orient=tk.VERTICAL).pack(side=tk.LEFT, fill=tk.Y, padx=6)
+        self.mode_echo_var = tk.StringVar()
+        ttk.Label(bar2, textvariable=self.mode_echo_var, style="Hint.TLabel").pack(side=tk.LEFT)
         self.merge_btn = ttk.Button(
             bar2, textvariable=self.merge_btn_var, command=self.start_merge,
             style="Accent.TButton", width=12,
@@ -733,6 +737,10 @@ class VideoMergerApp:
         # 裁剪区间改成悬停提示（原来那一列删了，信息不能丢）
         self._trim_tip = None
         self._trim_tip_var = None
+        # 通用按钮悬停气泡（区别于裁剪区间专用提示）
+        self._btn_tip = None
+        self._btn_tip_var = None
+        self._btn_tip_after = None
         self.tree.bind("<Motion>", self._on_tree_hover)
         self.tree.bind("<Leave>", lambda _e: self._hide_trim_tip())
         self.tree.bind("<ButtonRelease-1>", self.on_tree_release)
@@ -841,7 +849,8 @@ class VideoMergerApp:
         win.title("设置")
         win.withdraw()
         win.transient(self.root)
-        win.resizable(False, False)
+        win.resizable(False, True)
+        win.geometry("560x720")
         self.settings_win = win
 
         nb = ttk.Notebook(win)
@@ -849,57 +858,68 @@ class VideoMergerApp:
 
         p1 = ttk.Frame(nb, padding=10)
         nb.add(p1, text="常规")
-        p1.columnconfigure(1, weight=1)
-        ttk.Label(p1, text="FFmpeg：").grid(row=0, column=0, sticky="w", pady=4)
-        self.ffmpeg_entry = ttk.Entry(p1, textvariable=self.ffmpeg_var, width=46)
+
+        def _group(title: str) -> ttk.LabelFrame:
+            box = ttk.LabelFrame(p1, text=title, padding=(10, 8))
+            box.pack(fill=tk.X, pady=(0, 10))
+            box.columnconfigure(1, weight=1)
+            return box
+
+        # ---- 路径 ----
+        g_path = _group("路径")
+        ttk.Label(g_path, text="FFmpeg：").grid(row=0, column=0, sticky="w", pady=4)
+        self.ffmpeg_entry = ttk.Entry(g_path, textvariable=self.ffmpeg_var, width=46)
         self.ffmpeg_entry.grid(row=0, column=1, sticky="ew", padx=6, pady=4)
-        self.browse_ffmpeg_btn = ttk.Button(p1, text="浏览", command=self.choose_ffmpeg, width=7)
+        self.browse_ffmpeg_btn = ttk.Button(g_path, text="浏览", command=self.choose_ffmpeg, width=7)
         self.browse_ffmpeg_btn.grid(row=0, column=2, pady=4)
-        ttk.Label(p1, text="默认存储目录：").grid(row=1, column=0, sticky="w", pady=4)
-        self.output_dir_entry = ttk.Entry(p1, textvariable=self.output_dir_var, width=46)
+        ttk.Label(g_path, text="默认存储目录：").grid(row=1, column=0, sticky="w", pady=4)
+        self.output_dir_entry = ttk.Entry(g_path, textvariable=self.output_dir_var, width=46)
         self.output_dir_entry.grid(row=1, column=1, sticky="ew", padx=6, pady=4)
-        self.browse_out_dir_btn = ttk.Button(p1, text="浏览", command=self.choose_output_dir, width=7)
+        self.browse_out_dir_btn = ttk.Button(g_path, text="浏览", command=self.choose_output_dir, width=7)
         self.browse_out_dir_btn.grid(row=1, column=2, pady=4)
         ttk.Button(
-            p1, text="跟随素材", command=self.follow_sources_dir, width=9,
+            g_path, text="跟随素材", command=self.follow_sources_dir, width=9,
         ).grid(row=1, column=3, padx=(4, 0), pady=4)
         ttk.Checkbutton(
-            p1,
+            g_path,
             text="统一输出到上面这个目录（不勾选 = 输出跟素材放在同一文件夹）",
             variable=self.unify_output_var,
         ).grid(row=2, column=0, columnspan=4, sticky="w", pady=(0, 2))
+
+        # ---- 输出行为 ----
+        g_out = _group("输出行为")
         ttk.Checkbutton(
-            p1, text="完成后打开并选中输出文件", variable=self.open_folder_var,
-        ).grid(row=3, column=0, columnspan=4, sticky="w", pady=(10, 0))
+            g_out, text="完成后打开并选中输出文件", variable=self.open_folder_var,
+        ).grid(row=0, column=0, columnspan=4, sticky="w", pady=2)
         ttk.Checkbutton(
-            p1, text="素材未下载完时自动等待就绪", variable=self.wait_download_var,
-        ).grid(row=4, column=0, columnspan=4, sticky="w", pady=(4, 0))
+            g_out, text="素材未下载完时自动等待就绪", variable=self.wait_download_var,
+        ).grid(row=1, column=0, columnspan=4, sticky="w", pady=(6, 0))
         ttk.Label(
-            p1, text="开启后，检测到文件仍在写入会等待其完成再体检；未写完的文件会被标记出来。",
+            g_out, text="开启后，检测到文件仍在写入会等待其完成再体检；未写完的文件会被标记出来。",
             style="Hint.TLabel", wraplength=360, justify=tk.LEFT,
-        ).grid(row=5, column=0, columnspan=4, sticky="w", pady=(2, 0))
-        ttk.Label(p1, text="界面主题：").grid(row=6, column=0, sticky="w", pady=(8, 0))
+        ).grid(row=2, column=0, columnspan=4, sticky="w", pady=(2, 0))
+        ttk.Label(g_out, text="界面主题：").grid(row=3, column=0, sticky="w", pady=(8, 0))
         self.theme_combo = ttk.Combobox(
-            p1, textvariable=self.theme_var, width=14, state="readonly",
+            g_out, textvariable=self.theme_var, width=14, state="readonly",
             values=["light", "dark"],
         )
-        self.theme_combo.grid(row=6, column=1, sticky="w", padx=6, pady=(8, 0))
+        self.theme_combo.grid(row=3, column=1, sticky="w", padx=6, pady=(8, 0))
         self.theme_combo.bind("<<ComboboxSelected>>", lambda _e: self.on_theme_changed())
-        ttk.Label(
-            p1, text="以上几项只需设置一次，会自动保存；主题切换即时生效。", style="Hint.TLabel",
-        ).grid(row=7, column=0, columnspan=3, sticky="w", pady=(10, 0))
         ttk.Checkbutton(
-            p1, text="合并自检通过后，自动删除已合并的素材", variable=self.auto_delete_var,
-        ).grid(row=8, column=0, columnspan=3, sticky="w", pady=(10, 0))
+            g_out, text="合并自检通过后，自动删除已合并的素材", variable=self.auto_delete_var,
+        ).grid(row=4, column=0, columnspan=4, sticky="w", pady=(10, 0))
         ttk.Label(
-            p1,
+            g_out,
             text="只有「输出自检通过」才会删；删除是移到回收站，仍可还原。"
                  "自检异常或失败时一律不删，素材原样保留。",
             style="Hint.TLabel", wraplength=360, justify=tk.LEFT,
-        ).grid(row=9, column=0, columnspan=3, sticky="w", pady=(2, 0))
-        ttk.Label(p1, text="裁剪精度：").grid(row=10, column=0, sticky="w", pady=(10, 0))
-        self.trim_mode_box = ttk.Frame(p1)
-        self.trim_mode_box.grid(row=10, column=1, columnspan=2, sticky="w", pady=(10, 0))
+        ).grid(row=5, column=0, columnspan=4, sticky="w", pady=(2, 0))
+
+        # ---- 画质与画面 ----
+        g_q = _group("画质与画面")
+        ttk.Label(g_q, text="裁剪精度：").grid(row=0, column=0, sticky="w", pady=4)
+        self.trim_mode_box = ttk.Frame(g_q)
+        self.trim_mode_box.grid(row=0, column=1, columnspan=2, sticky="w", pady=4)
         ttk.Radiobutton(
             self.trim_mode_box, text="无损切割", variable=self.trim_mode_var, value="copy",
         ).pack(side=tk.LEFT)
@@ -907,27 +927,27 @@ class VideoMergerApp:
             self.trim_mode_box, text="精确到帧（重编码）", variable=self.trim_mode_var, value="exact",
         ).pack(side=tk.LEFT, padx=(10, 0))
         ttk.Label(
-            p1,
+            g_q,
             text="列表里设置了裁剪区间的素材按这里的方式截取："
                  "无损切割几乎不耗时、画质零损失，但切点只能落在关键帧上；"
                  "精确到帧会把这一段重新编码，切点准确。",
             style="Hint.TLabel", wraplength=360, justify=tk.LEFT,
-        ).grid(row=11, column=0, columnspan=3, sticky="w", pady=(2, 0))
+        ).grid(row=1, column=0, columnspan=3, sticky="w", pady=(2, 0))
         ttk.Checkbutton(
-            p1,
+            g_q,
             text="统一画面尺寸：横竖混排时等比缩放并补黑边",
             variable=self.unify_canvas_var,
-        ).grid(row=12, column=0, columnspan=3, sticky="w", pady=(10, 0))
+        ).grid(row=2, column=0, columnspan=3, sticky="w", pady=(10, 0))
         ttk.Label(
-            p1,
+            g_q,
             text="开启后，尺寸/宽高比不一致的素材会被等比缩进同一个画布（按面积"
                  "多数的那一边定横竖），四周补黑边，画面不裁切、不变形；"
                  "只有这些不合规的片段需要重编码，同尺寸的片段仍然零损失直拼。"
                  "全部素材尺寸一致时不产生任何重编码。",
             style="Hint.TLabel", wraplength=380, justify=tk.LEFT,
-        ).grid(row=13, column=0, columnspan=3, sticky="w", pady=(2, 0))
-        ratio_row = ttk.Frame(p1)
-        ratio_row.grid(row=14, column=0, columnspan=3, sticky="w", pady=(10, 0))
+        ).grid(row=3, column=0, columnspan=3, sticky="w", pady=(2, 0))
+        ratio_row = ttk.Frame(g_q)
+        ratio_row.grid(row=4, column=0, columnspan=3, sticky="w", pady=(10, 0))
         ttk.Label(ratio_row, text="画面比例：").pack(side=tk.LEFT)
         self.canvas_ratio_combo = ttk.Combobox(
             ratio_row, textvariable=self.canvas_ratio_var, width=18,
@@ -936,40 +956,41 @@ class VideoMergerApp:
         self.canvas_ratio_combo.pack(side=tk.LEFT)
         self.canvas_ratio_combo.bind("<<ComboboxSelected>>", self.on_canvas_ratio_changed)
         ttk.Label(
-            p1,
+            g_q,
             text="剪映那套比例：选 16:9 / 9:16 / 2.35:1 等之后，成片尺寸就固定按"
                  "这个比例算（取素材里最大的短边当基准，等比缩进并补黑边），"
                  "不再被最宽的那一段带跑。选「自定义…」可填 1920x1080 或 21:9。"
                  "「适应（原始）」= 跟着素材走。",
             style="Hint.TLabel", wraplength=380, justify=tk.LEFT,
-        ).grid(row=15, column=0, columnspan=3, sticky="w", pady=(2, 0))
+        ).grid(row=5, column=0, columnspan=3, sticky="w", pady=(2, 0))
 
-        # 输出命名模板：选择预设后落到 config，默认输出名按模板渲染
-        ttk.Label(p1, text="命名模板：").grid(row=16, column=0, sticky="w", pady=(10, 0))
+        # ---- 命名 ----
+        g_name = _group("命名")
+        ttk.Label(g_name, text="命名模板：").grid(row=0, column=0, sticky="w", pady=(4, 0))
         self.name_template_combo = ttk.Combobox(
-            p1, state="readonly", width=18,
+            g_name, state="readonly", width=18,
             values=[label for label, _ in NAME_TEMPLATE_CHOICES],
         )
-        self.name_template_combo.grid(row=16, column=1, sticky="w", padx=6, pady=(10, 0))
+        self.name_template_combo.grid(row=0, column=1, sticky="w", padx=6, pady=(4, 0))
         self.name_template_combo.set(self._name_template_label())
         self.name_template_combo.bind(
             "<<ComboboxSelected>>", self.on_name_template_selected
         )
-        ttk.Label(p1, text="名称后缀：").grid(row=17, column=0, sticky="w", pady=(6, 0))
+        ttk.Label(g_name, text="名称后缀：").grid(row=1, column=0, sticky="w", pady=(6, 0))
         self.name_suffix_entry = ttk.Entry(
-            p1, textvariable=self.name_suffix_var, width=18
+            g_name, textvariable=self.name_suffix_var, width=18
         )
-        self.name_suffix_entry.grid(row=17, column=1, sticky="w", padx=6, pady=(6, 0))
+        self.name_suffix_entry.grid(row=1, column=1, sticky="w", padx=6, pady=(6, 0))
         ttk.Label(
-            p1,
+            g_name,
             text="后缀只在模板里选了「剧名_后缀」时使用；模板留空则沿用原来的自动命名。"
                  "占位符：{name} 剧名、{range} 集数范围、{index} 批次序号、{date} 日期。",
             style="Hint.TLabel", wraplength=380, justify=tk.LEFT,
-        ).grid(row=18, column=0, columnspan=3, sticky="w", pady=(2, 0))
+        ).grid(row=2, column=0, columnspan=3, sticky="w", pady=(2, 0))
 
         # 出片参数预设：把一组模式/精度/画布/命名/删源整体存为命名预设，一键套用。
-        preset_row = ttk.Frame(p1)
-        preset_row.grid(row=19, column=0, columnspan=3, sticky="w", pady=(12, 0))
+        preset_row = ttk.Frame(g_name)
+        preset_row.grid(row=3, column=0, columnspan=3, sticky="w", pady=(12, 0))
         ttk.Label(preset_row, text="参数预设：").pack(side=tk.LEFT)
         self.preset_combo = ttk.Combobox(preset_row, state="readonly", width=16)
         self.preset_combo.pack(side=tk.LEFT, padx=6)
@@ -981,21 +1002,23 @@ class VideoMergerApp:
                    command=self._delete_selected_preset).pack(side=tk.LEFT, padx=(6, 0))
         self._refresh_preset_combo()
 
-        ttk.Label(p1, text="片头：").grid(row=20, column=0, sticky="w", pady=(12, 0))
-        self.intro_entry = ttk.Entry(p1, textvariable=self.intro_var, width=46)
-        self.intro_entry.grid(row=20, column=1, sticky="ew", padx=6, pady=(12, 0))
-        ttk.Button(p1, text="浏览", command=self.choose_intro, width=7).grid(
-            row=20, column=2, pady=(12, 0))
-        ttk.Label(p1, text="片尾：").grid(row=21, column=0, sticky="w", pady=(6, 0))
-        self.outro_entry = ttk.Entry(p1, textvariable=self.outro_var, width=46)
-        self.outro_entry.grid(row=21, column=1, sticky="ew", padx=6, pady=(6, 0))
-        ttk.Button(p1, text="浏览", command=self.choose_outro, width=7).grid(
-            row=21, column=2, pady=(6, 0))
+        # ---- 片头片尾 ----
+        g_intro = _group("片头片尾")
+        ttk.Label(g_intro, text="片头：").grid(row=0, column=0, sticky="w", pady=4)
+        self.intro_entry = ttk.Entry(g_intro, textvariable=self.intro_var, width=46)
+        self.intro_entry.grid(row=0, column=1, sticky="ew", padx=6, pady=4)
+        ttk.Button(g_intro, text="浏览", command=self.choose_intro, width=7).grid(
+            row=0, column=2, pady=4)
+        ttk.Label(g_intro, text="片尾：").grid(row=1, column=0, sticky="w", pady=6)
+        self.outro_entry = ttk.Entry(g_intro, textvariable=self.outro_var, width=46)
+        self.outro_entry.grid(row=1, column=1, sticky="ew", padx=6, pady=6)
+        ttk.Button(g_intro, text="浏览", command=self.choose_outro, width=7).grid(
+            row=1, column=2, pady=6)
         ttk.Label(
-            p1,
+            g_intro,
             text="选填：合并时自动把片头插到最前、片尾插到最后；这两段模板不会被自动删除。",
             style="Hint.TLabel", wraplength=380, justify=tk.LEFT,
-        ).grid(row=22, column=0, columnspan=3, sticky="w", pady=(2, 0))
+        ).grid(row=2, column=0, columnspan=3, sticky="w", pady=(2, 0))
 
         p2 = ttk.Frame(nb, padding=10)
         nb.add(p2, text="编码")
@@ -1055,6 +1078,11 @@ class VideoMergerApp:
             p3, text="开启后每次合并输出到「输出目录/日期_批次」子目录，避免多个文件混在一起。",
             style="Hint.TLabel", wraplength=360, justify=tk.LEFT,
         ).grid(row=6, column=0, columnspan=3, sticky="w", pady=(2, 0))
+        self.deep_probe_cb = ttk.Checkbutton(
+            p3, text="深度体检：逐包校验文件完整性（结果更稳但更慢）",
+            variable=self.deep_probe_var,
+        )
+        self.deep_probe_cb.grid(row=8, column=0, columnspan=3, sticky="w", pady=(12, 0))
         ttk.Label(
             p3, text="合并前会自动检查目标盘可用空间，不足时提前拦截而不是合并到一半失败。",
             style="Hint.TLabel", wraplength=360, justify=tk.LEFT,
@@ -1349,6 +1377,14 @@ class VideoMergerApp:
 
         self.output_label_var.set("播放列表文件（.m3u）" if is_playlist else "输出文件（MP4）")
         self.merge_btn_var.set("生成播放列表" if is_playlist else "开始合并")
+        echo_map = {
+            "lossless": "当前：零损失 · 不重编码，最快",
+            "h264": "当前：H264 · 兼容性好",
+            "h265": "当前：H265 · 体积更小",
+            "av1": "当前：AV1 · 更小但更慢",
+            "playlist": "当前：播放列表 · 仅生成引用清单",
+        }
+        self.mode_echo_var.set(echo_map.get(mode, ""))
         if self.paths and not self.output_path_is_custom():
             self.set_output_path(self.default_output_path())
 
@@ -4548,6 +4584,68 @@ class VideoMergerApp:
         else:
             self._hide_trim_tip()
 
+    def _attach_tip(self, widget: tk.Widget, text: str) -> None:
+        """给按钮/开关挂轻量悬停气泡：进入延迟片刻显示，离开或按下即隐藏。"""
+        if not text:
+            return
+        widget.bind("<Enter>", lambda _e: self._schedule_btn_tip(text))
+        widget.bind("<Leave>", lambda _e: self._hide_btn_tip())
+        widget.bind("<ButtonPress>", lambda _e: self._hide_btn_tip())
+
+    def _schedule_btn_tip(self, text: str) -> None:
+        self._cancel_btn_tip_after()
+        self._btn_tip_after = self.root.after(350, lambda: self._show_btn_tip(text))
+
+    def _cancel_btn_tip_after(self) -> None:
+        if self._btn_tip_after is not None:
+            try:
+                self.root.after_cancel(self._btn_tip_after)
+            except tk.TclError:
+                pass
+        self._btn_tip_after = None
+
+    def _show_btn_tip(self, text: str) -> None:
+        self._cancel_btn_tip_after()
+        tip = self._btn_tip
+        try:
+            alive = tip is not None and tip.winfo_exists()
+        except tk.TclError:
+            alive = False
+        if not alive:
+            var = tk.StringVar()
+            tip = tk.Toplevel(self.root)
+            tip.wm_overrideredirect(True)
+            try:
+                tip.attributes("-topmost", True)
+            except tk.TclError:
+                pass
+            tk.Label(
+                tip, textvariable=var, justify=tk.LEFT, background="#ffffe1",
+                relief=tk.SOLID, borderwidth=1, padding=(6, 4),
+            ).pack()
+            self._btn_tip_var = var
+            self._btn_tip = tip
+        if self._btn_tip_var is not None:
+            self._btn_tip_var.set(text)
+        try:
+            x = self.root.winfo_pointerx()
+            y = self.root.winfo_pointery()
+            self._btn_tip.geometry(f"+{x + 14}+{y + 20}")
+        except tk.TclError:
+            pass
+
+    def _hide_btn_tip(self) -> None:
+        self._cancel_btn_tip_after()
+        tip = self._btn_tip
+        if tip is None:
+            return
+        try:
+            tip.destroy()
+        except tk.TclError:
+            pass
+        self._btn_tip = None
+        self._btn_tip_var = None
+
     def _show_trim_tip(self, text: str, x: int, y: int) -> None:
         tip = getattr(self, "_trim_tip", None)
         try:
@@ -7369,6 +7467,9 @@ class VideoMergerApp:
         scroll.pack(side=tk.RIGHT, fill=tk.Y)
         self.history_tree = tree
 
+        empty_lbl = ttk.Label(tree_box, style="Hint.TLabel")
+        self._history_empty_lbl = empty_lbl
+
         count_var = tk.StringVar(value="")
         count_lbl = ttk.Label(body, textvariable=count_var, style="Hint.TLabel")
 
@@ -7445,7 +7546,12 @@ class VideoMergerApp:
             targets = selected_tasks()
             if not targets:
                 return
-            if not messagebox.askyesno("移除记录", f"从历史记录里移除 {len(targets)} 条？\n（不会删除已生成的视频文件）"):
+            if not messagebox.askyesno(
+                "移除记录",
+                f"将从历史记录移除 {len(targets)} 条记录？此操作不可撤销。\n"
+                "（已生成的视频文件不会被删除。）",
+                parent=win,
+            ):
                 return
             for task in targets:
                 if task in self.tasks:
@@ -7459,7 +7565,10 @@ class VideoMergerApp:
             if not indices:
                 return
             if not messagebox.askyesno(
-                "清空历史", f"清空 {len(indices)} 条历史记录？\n（只清记录，不删已生成的视频文件）",
+                "清空历史",
+                f"将清空全部 {len(indices)} 条历史记录？此操作不可撤销。\n"
+                "（只清记录，不删除已生成的视频文件。）",
+                parent=win,
             ):
                 return
             self.tasks = [t for i, t in enumerate(self.tasks) if i not in set(indices)]
@@ -7474,8 +7583,9 @@ class VideoMergerApp:
                 return
             if not messagebox.askyesno(
                 "清理已完成",
-                f"移除 {len(finished)} 条已完成记录？\n"
-                "（失败 / 自检异常 / 取消 / 中断的记录会保留；不删除视频文件）",
+                f"将移除 {len(finished)} 条已完成记录？此操作不可撤销。\n"
+                "（失败 / 自检异常 / 取消 / 中断的记录会保留；不删除视频文件。）",
+                parent=win,
             ):
                 return
             self.tasks = [t for t in self.tasks if t.status != "完成"]
@@ -7483,15 +7593,25 @@ class VideoMergerApp:
             self._refresh_history_rows()
             self._save_tasks()
 
-        ttk.Button(buttons, text="播放结果", command=play_selected, width=10).pack(side=tk.LEFT)
-        ttk.Button(buttons, text="打开所在文件夹", command=open_folder, width=14).pack(side=tk.LEFT, padx=(6, 0))
-        ttk.Button(buttons, text="查看原因", command=show_reason, width=10).pack(side=tk.LEFT, padx=(6, 0))
-        ttk.Button(buttons, text="重新执行", command=requeue_selected, width=10).pack(side=tk.LEFT, padx=(6, 0))
-        ttk.Button(buttons, text="载入素材", command=load_to_list, width=10).pack(side=tk.LEFT, padx=(6, 0))
-        ttk.Button(buttons, text="移除记录", command=remove_selected, width=10).pack(side=tk.LEFT, padx=(6, 0))
-        ttk.Button(buttons, text="清理已完成", command=clear_finished, width=11).pack(side=tk.LEFT, padx=(6, 0))
-        ttk.Button(buttons, text="清空历史", command=clear_history, width=10).pack(side=tk.LEFT, padx=(6, 0))
+        btn_play = ttk.Button(buttons, text="播放结果", command=play_selected, width=10)
+        btn_play.pack(side=tk.LEFT)
+        btn_folder = ttk.Button(buttons, text="打开所在文件夹", command=open_folder, width=14)
+        btn_folder.pack(side=tk.LEFT, padx=(6, 0))
+        btn_reason = ttk.Button(buttons, text="查看原因", command=show_reason, width=10)
+        btn_reason.pack(side=tk.LEFT, padx=(6, 0))
+        btn_requeue = ttk.Button(buttons, text="重新执行", command=requeue_selected, width=10)
+        btn_requeue.pack(side=tk.LEFT, padx=(6, 0))
+        btn_load = ttk.Button(buttons, text="载入素材", command=load_to_list, width=10)
+        btn_load.pack(side=tk.LEFT, padx=(6, 0))
+        btn_remove = ttk.Button(buttons, text="移除记录", command=remove_selected, width=10)
+        btn_remove.pack(side=tk.LEFT, padx=(6, 0))
+        btn_finished = ttk.Button(buttons, text="清理已完成", command=clear_finished, width=11)
+        btn_finished.pack(side=tk.LEFT, padx=(6, 0))
+        btn_clear = ttk.Button(buttons, text="清空历史", command=clear_history, width=10)
+        btn_clear.pack(side=tk.LEFT, padx=(6, 0))
         ttk.Button(buttons, text="关闭", command=win.destroy, width=8).pack(side=tk.RIGHT)
+        # 批量/清理按钮：无历史记录时置灰；选中依赖按钮保持可点，由闭包内提示兜底。
+        self._history_batch_btns = [btn_finished, btn_clear]
 
         # 底部按钮栏先贴底预留自然高度，计数行排在其上方，表格再填充中间剩余空间；
         # 否则窗口偏矮时按钮栏会被压到最小高度，文字被裁掉不显示。
@@ -7500,6 +7620,13 @@ class VideoMergerApp:
         tree_box.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
 
         tree.bind("<Double-Button-1>", lambda _e: play_selected())
+
+        def update_btn_state() -> None:
+            total = len(self._history_indices())
+            # 批量/清理类按钮：无历史记录时置灰；选中依赖的按钮保持可点，
+            # 未选中时由各闭包内的提示兜底（禁用态按钮 invoke 不会执行命令）。
+            for b in self._history_batch_btns:
+                b.configure(state=tk.NORMAL if total > 0 else tk.DISABLED)
 
         def refresh() -> None:
             for item in tree.get_children():
@@ -7519,6 +7646,15 @@ class VideoMergerApp:
                 )
             total = len(self._history_indices())
             count_var.set(f"显示 {len(filtered)} / 共 {total} 条")
+            if not filtered:
+                msg = "还没有历史记录，合并完成的任务会出现在这里" if total == 0 else "没有符合筛选条件的记录"
+                empty_lbl.configure(text=msg)
+                empty_lbl.place(relx=0.5, rely=0.4, anchor=tk.CENTER)
+            else:
+                empty_lbl.place_forget()
+            update_btn_state()
+
+        tree.bind("<<TreeviewSelect>>", lambda _e: update_btn_state())
 
         self._history_refresh = refresh
         refresh()
