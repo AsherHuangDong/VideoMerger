@@ -117,5 +117,6 @@ python tests/_static_check.py
 ## 版本与许可
 
 - 版本历史见 [CHANGELOG.md](CHANGELOG.md)；当前版本号以 `merger/constants.py` 为准。
+- 技能说明与操作约束见 [docs/SKILL.md](docs/SKILL.md)。
 - 本工具用于个人本地媒体处理，全部数据不出本机；仓库未附带独立开源许可证文件，
   二次使用前请自行确认授权范围。
