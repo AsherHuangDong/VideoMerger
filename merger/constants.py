@@ -4,7 +4,7 @@ from pathlib import Path
 
 # 应用名称与版本号（唯一出处；打包脚本、标题栏、变更日志都从这里取）
 APP_NAME = "VideoMerger"
-APP_VERSION = "0.2.6"
+APP_VERSION = "0.2.7"
 
 # 项目根目录（本文件位于 merger/ 子包内，上一级才是根）
 BASE_DIR = Path(__file__).resolve().parent.parent
