@@ -5086,12 +5086,17 @@ class VideoMergerApp:
             encode_text = f"全部 {len(infos)} 段重编码为 {MODE_CODEC_LABEL[mode]}（CRF {crf}）"
         else:
             encode_text = f"{len(infos) - len(reencoded)} 段零损失 / {len(reencoded)} 段重编码"
+        if self.auto_delete_var.get():
+            source_action = "合并自检通过后，源素材将移入回收站（可从回收站恢复）"
+        else:
+            source_action = "保留源素材，不移入回收站"
         rows = [
             ("素材", f"{len(infos)} 段 · {format_time(expected_duration)} · {format_size(source_size)}"),
             ("预计输出", f"约 {format_size(est_bytes)}"),
             ("预计耗时", f"约 {format_time(est_seconds)}（粗略）"),
             ("编码处理", encode_text),
             ("章节", f"{len(infos)} 个，跳到每段起点"),
+            ("源素材", source_action),
         ]
         if trim_note:
             rows.insert(1, ("裁剪", f"{trim_note}（{self._trim_mode_label()}）"))

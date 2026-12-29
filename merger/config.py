@@ -6,8 +6,11 @@
 """
 
 import json
+import shutil
+import sys
+from pathlib import Path
 
-from merger.constants import CONFIG_PATH
+from merger.constants import CONFIG_PATH, TASKS_PATH
 
 # 合并模式：零损失流复制 / H264 重编码 / H265 重编码 / AV1 重编码 / 播放列表
 MODE_CHOICES = ("lossless", "h264", "h265", "av1", "playlist")
@@ -115,8 +118,32 @@ def normalize_config(raw: dict | None) -> dict:
     return result
 
 
+def _migrate_legacy_meipass() -> None:
+    """把旧版写进 PyInstaller 解包临时目录的配置迁到持久目录。
+
+    旧版单文件包把 config.json/tasks.json 落在每次重建的 ``_MEIPASS``
+    里，重启后即丢失。首次在新持久目录启动时，若目标尚不存在、而本次解包
+    目录留有旧文件，复制一次；找不到旧文件就直接走默认值，不报错。
+    """
+    meipass = getattr(sys, "_MEIPASS", None)
+    if not meipass:
+        return
+    legacy = Path(meipass)
+    for target in (CONFIG_PATH, TASKS_PATH):
+        if target.exists():
+            continue
+        src = legacy / target.name
+        if src.is_file():
+            try:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(src, target)
+            except OSError:
+                pass
+
+
 def load_config() -> dict:
     """读取本地配置并归一化；文件缺失或损坏时返回默认配置。"""
+    _migrate_legacy_meipass()
     try:
         raw = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
     except (OSError, ValueError):

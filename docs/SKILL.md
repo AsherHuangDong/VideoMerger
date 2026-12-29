@@ -15,8 +15,10 @@ Windows 桌面批量视频工具：FFmpeg 流复制无损拼接优先，参数�
 - Git：`https://github.com/AsherHuangDong/VideoMerger.git`，分支 `main`，public
 - 依赖：核心仅标准库（tkinter）；`tkinterdnd2` 为可选拖入库
 
-## 界面交互护栏（0.2.6 / 0.2.7 落地，勿回退）
+## 界面交互护栏（0.2.6 / 0.2.7 / 0.2.8 落地，勿回退）
 
+- **配置持久化（0.2.8，F11）**：`sys.frozen` 单文件版基础目录必须是 `Path(sys.executable).parent`（exe 同级），`config.json`/`tasks.json`/窗口几何一律与 PyInstaller 解包临时目录 `_MEIPASS` 解耦；源码运行时才跟工程根（`__file__.parent.parent`）。旧版写进解包目录的配置在首次启动做一次迁移（目标不存在、旧文件存在则复制，找不到走默认），迁移逻辑只做文件复制、不报错。不得把可写状态文件再落到 `sys._MEIPASS`。
+- **预检框披露（0.2.8，F12）**：合并前预检 `_show_precheck` 的 rows 必须含「源素材」一行：开自动删源=「合并自检通过后，源素材将移入回收站（可从回收站恢复）」，关闭=「保留源素材，不移入回收站」；删源行为不能只在设置页说明。
 - **勾选选中态自绘**：clam 主题默认选中态画叉号，易误读为「关闭」。主题层重写 TCheckbutton layout + 自绘 image element：未选空心框、选中主色块+白勾、禁用淡灰勾；模块级计数器 `_CHECK_EL_COUNTER` 生成唯一 element 名 `check.ind.{n}`，同名二次 `element_create` 抛 TclError；图片挂实例 `self._check_imgs` 防 GC。单选按钮圆点未改。常规页与性能页（深度体检 / SSD 工作区 / 批次归档）共用同一套。
 - **历史空态**：0 条记录时表格区居中引导文案；「清理已完成」「清空历史」等批量/清理按钮无历史时置灰。
 - **破坏性操作护栏**：移除记录 / 清空历史 / 清理已完成二次确认，写明影响条数与不可撤销；已生成成片不删。

@@ -1,13 +1,27 @@
 """项目路径、文件类型与界面常量。"""
 
+import sys
 from pathlib import Path
 
 # 应用名称与版本号（唯一出处；打包脚本、标题栏、变更日志都从这里取）
 APP_NAME = "VideoMerger"
-APP_VERSION = "0.2.7"
+APP_VERSION = "0.2.8"
 
-# 项目根目录（本文件位于 merger/ 子包内，上一级才是根）
-BASE_DIR = Path(__file__).resolve().parent.parent
+
+def _resolve_base_dir() -> Path:
+    """配置 / 队列所在目录。
+
+    源码运行时跟工程根走（本文件位于 merger/ 子包内，上一级才是根）；
+    打包成 PyInstaller 单文件 exe 时，与解包临时目录 ``sys._MEIPASS``
+    （每次启动都重建、退出后可能残留）解耦，落到 exe 所在目录，
+    这样 config.json / tasks.json / 窗口几何在重启后仍然保留。
+    """
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent
+    return Path(__file__).resolve().parent.parent
+
+
+BASE_DIR = _resolve_base_dir()
 CONFIG_PATH = BASE_DIR / "config.json"
 TASKS_PATH = BASE_DIR / "tasks.json"
 ICON_PATH = BASE_DIR / "VideoMerger.ico"
