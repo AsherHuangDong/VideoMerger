@@ -342,7 +342,7 @@ class VideoMergerApp:
         self._load_tasks()
         # 上次如果是被强杀/崩溃结束的，临时文件会留在系统临时目录里白占空间。
         # 启动时顺手清掉属于「已经死掉的进程」的残留。
-        self.root.after(200, self._cleanup_stale_temp)
+        self._cleanup_after_id = self.root.after(200, self._cleanup_stale_temp)
 
     def _cleanup_stale_temp(self) -> None:
         """启动后清掉上次残留的临时文件（属于已结束进程的）。"""
@@ -8250,6 +8250,13 @@ class VideoMergerApp:
         except ValueError:
             pass
         save_config(self.config)
+        # 取消尚未触发的挂起 after 任务，避免窗口销毁后回调命中失效命令
+        for after_id in (getattr(self, "_cleanup_after_id", None),):
+            if after_id is not None:
+                try:
+                    self.root.after_cancel(after_id)
+                except tk.TclError:
+                    pass
         self.root.destroy()
 
 

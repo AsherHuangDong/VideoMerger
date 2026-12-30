@@ -26,6 +26,7 @@ Windows 桌面批量视频工具：FFmpeg 流复制无损拼接优先，参数�
 - **术语可读性**：「规整命名」→「按模板重命名」、「截图抽取」→「抽帧导出」；按钮补悬停 tooltip。
 - **设置分组**：常规页按「路径 / 输出行为 / 画质与画面 / 命名 / 片头片尾」分组，包 Canvas 滚动容器。
 - **按钮自适应宽度**：clam `TButton` 默认 `width=-11` 固定最小宽，窄窗口右端被裁；根因在主题层，须 `s.configure("TButton", ..., width=0)`，单实例 `width=0` 无效。
+- **关窗取消挂起 after**：启动时登记的一次性 `after(200, ...)` 清理任务必须记下 id，`on_close` 在 `destroy` 前 `after_cancel`；否则窗口销毁后回调命中失效命令，刷 `invalid command name ...`。反复构造/销毁 App（启停冒烟）必须无此告警。
 
 ## 内核护栏（勿回退）
 
@@ -33,6 +34,7 @@ Windows 桌面批量视频工具：FFmpeg 流复制无损拼接优先，参数�
 - 裁剪闭区间 `[start, end]`，起止两帧都保留；拼接/替换内部切片仍用半开区间保接缝。起止可只填一侧。
 - 复制视频流保持 `-fps_mode passthrough`，不走 CFR 重采样；重编码/remux 产物重新 probe 时长与帧数。
 - 测试用临时目录 + `VIDEOMERGER_TASKS` 隔离队列文件；`config.json`、`tasks.json` 不入库。
+- 健壮性回归 `test_round7_robustness.py` 无头命令行复验：ffmpeg 缺失/素材不存在/损坏/自检失败/盘满五类守卫文案与详情（`task_reason`）+ 留栈日志入口；长任务取消后子进程真退出、无半截成片、源片 SHA-256 不变；中文+空格+>200 字符路径下合并/裁剪/抽帧成功；启停 20 轮 config 完好、无 after 告警。
 
 ## 发版与分发
 
