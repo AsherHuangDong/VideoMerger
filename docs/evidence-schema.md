@@ -180,7 +180,37 @@
 {"timestamp": "2026-12-31 10:21:02", "ts": 1767157262.10, "task_id": "合集02", "decision": "keep", "reason": "not_verified", "files": [], "channel": "none"}
 ```
 
-## 4. 边界约定
+## 4. 命令行导出与可还原标记
+
+独立出口 `merger/audit_cli.py`（不依赖 Tkinter / `video_merger`），命令行或脚本可直接调用：
+
+```
+py -3.12 -m merger.audit_cli [--format json|csv] [--out 路径]
+        [--decision delete|keep] [--from 起始时间] [--to 结束时间] [--audit 路径]
+```
+
+- 审计文件缺省走可写数据目录；`VIDEOMERGER_AUDIT` 环境变量或 `--audit` 可覆盖。
+- 时间边界接受 `YYYY-MM-DD` 或 `YYYY-MM-DD HH:MM:SS`（也可给 epoch 秒），闭区间。
+- CSV 交由标准库 `csv` 转义逗号 / 引号，UTF-8 带 BOM，中文不丢；JSON 保留完整结构。
+
+导出视图在原始记录字段上派生 `restorable` 标记：
+
+| 导出字段 | 来源 | 说明 |
+|---|---|---|
+| `timestamp` | 原始记录 | 本地时间 `YYYY-MM-DD HH:MM:SS` |
+| `task_id` | 原始记录 | 任务标识 |
+| `decision` | 原始记录 | `delete` / `keep` |
+| `reason` | 原始记录 | 删除决策原因码（见 1.2） |
+| `channel` | 原始记录 | `recycle_bin` / `none` |
+| `restorable` | 派生 | `channel == "recycle_bin"` 为 `true`；其余为 `false` |
+| `files` | 原始记录 | 删除前的原始绝对路径；回收站内部路径在系统层不可得，不另行记录 |
+| `excluded` | 原始记录 | 按原因码分组的被排除素材（JSON 串） |
+| `failed` | 原始记录 | 回收站删除失败的素材 |
+
+> 可还原口径：`restorable=true` 仅表示该文件经回收站通道删除、可从回收站手动还原；
+> 原始绝对路径保留在 `files` 中，不代表回收站内部条目可被程序直接读取。
+
+## 5. 边界约定
 
 - 证据只记录本地事实：路径、决策、原因、删除通道；不上传任何服务器或网站。
 - 状态码与原因码为封闭枚举；后续新增分支必须先在本表登记，再落到 `delete_policy.py`。
