@@ -380,6 +380,30 @@ def build_error_text(kind: str, detail: str = "") -> str:
     return detail or "合并失败，请查看运行日志。"
 
 
+#: 可重新排队的终态（失败 / 中断 / 取消都允许再跑一次）
+RETRYABLE_STATUSES = ("失败", "已中断", "已取消")
+#: 仍占着队列名额的活跃状态（重试 / 入队去重时视为已在队）
+ACTIVE_TASK_STATUSES = ("排队中", "执行中", "暂停中", "已暂停", "取消中")
+
+
+def active_duplicate(tasks, output: str, exclude=None):
+    """返回与 ``output`` 相同且处于活跃状态的其它任务；没有则返回 None。
+
+    重试 / 再次入队时用它去重：同一输出名在队列里只允许一条活跃任务，
+    避免点两次重试排出两条写向同一产物的任务。
+    """
+    out = (output or "").strip()
+    if not out:
+        return None
+    for task in tasks:
+        if task is exclude:
+            continue
+        if str(getattr(task, "output", "")) == out and \
+                getattr(task, "status", "") in ACTIVE_TASK_STATUSES:
+            return task
+    return None
+
+
 def check_free_space(target: str, needed_bytes: int) -> tuple[bool, str]:
     """检查目标盘可用空间是否够放得下输出。"""
     try:

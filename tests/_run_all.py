@@ -33,6 +33,7 @@ FILES = [
     "test_compat_tags.py", "test_delete_policy.py", "test_audit_export.py",
     "test_audit_real_delete.py", "test_round7_robustness.py",
     "test_layout_bounds.py",
+    "test_round9_retry.py",
 ]
 log = DIR / "tests" / "_all_tests.log"
 lines = []

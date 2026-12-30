@@ -119,6 +119,7 @@ from merger.utils import (
     normalize_path, check_free_space, cleanup_temps, delete_partial_output,
     build_error_text, ERR_FFMPEG_MISSING, ERR_SOURCE_BROKEN,
     ERR_VERIFY_FAILED, ERR_DISK_FULL,
+    active_duplicate, RETRYABLE_STATUSES,
 )
 from merger.models import (
     MergeTask, task_to_dict, task_from_dict,
@@ -6932,6 +6933,24 @@ class VideoMergerApp:
         if task.kind == "crop" and task.clip_plan:
             resume_clip_plan(task.clip_plan)
 
+    def retry_task(self, task: MergeTask) -> bool:
+        """单任务重试：可重试状态 → 按输出名去重 → 回排队。
+
+        返回是否成功重新入队。状态不可重试、或已有同输出的活跃任务时，
+        不重复排队（同一产物在队列里只允许一条活跃任务）。
+        """
+        if task.status not in RETRYABLE_STATUSES:
+            return False
+        dup = active_duplicate(self.tasks, task.output, exclude=task)
+        if dup is not None:
+            self.append_log(
+                f"[{task.label}] 已有同输出任务在队列中，不重复入队：{Path(task.output).name}")
+            return False
+        self._requeue_task(task)
+        self._refresh_task_rows()
+        self._save_tasks()
+        return True
+
     def retry_failed_tasks(self, only_selected: bool = True) -> None:
         """重试任务：失败 / 已中断 / 已取消 的都能重新排队，完成的不受影响。"""
         if getattr(self, "busy", False) and not self.queue_running:
@@ -6939,7 +6958,7 @@ class VideoMergerApp:
         selection = set(self.task_tree.selection())
         targets: list[MergeTask] = []
         for index, task in enumerate(self.tasks):
-            if task.status not in ("失败", "已中断", "已取消"):
+            if task.status not in RETRYABLE_STATUSES:
                 continue
             if only_selected and selection and str(index) not in selection:
                 continue
@@ -6950,11 +6969,11 @@ class VideoMergerApp:
             else:
                 messagebox.showinfo("没有可重试的任务", "队列里没有失败 / 已中断 / 已取消的任务。")
             return
-        for task in targets:
-            self._requeue_task(task)
+        requeued = [t for t in targets if self.retry_task(t)]
+        if not requeued:
+            return
         self._refresh_task_rows()
-        self._save_tasks()
-        self.append_log(f"重新排队 {len(targets)} 个任务：{'、'.join(t.label for t in targets)}")
+        self.append_log(f"重新排队 {len(requeued)} 个任务：{'、'.join(t.label for t in requeued)}")
         # 重试是用户主动发起的，结束时不再弹模态框打断
         self.suppress_queue_dialog = True
         self._ensure_queue()
@@ -7199,6 +7218,17 @@ class VideoMergerApp:
                 values=(position, task.label, task.status, f"{int(task.progress * 100)}%"),
                 tags=[_status_tag(task.status)],
             )
+        refresh_retry = getattr(self, "_refresh_retry_button", None)
+        if refresh_retry is not None:
+            refresh_retry()
+
+    def _refresh_retry_button(self) -> None:
+        """有可重试的终态任务时，重试按钮提示「重试此次」，否则回默认文案。"""
+        try:
+            has_retryable = any(t.status in RETRYABLE_STATUSES for t in self.tasks)
+            self.retry_btn.configure(text="重试此次" if has_retryable else "重试失败")
+        except tk.TclError:
+            pass
 
     def _update_task_row(self, task: MergeTask) -> None:
         """只改这一行的状态/进度，不重建整张表（否则选中状态每 0.2 秒丢一次）。"""
@@ -7608,12 +7638,18 @@ class VideoMergerApp:
             if not targets:
                 messagebox.showinfo("没有可重跑的任务", "请先选中要重新执行的任务。")
                 return
+            requeued = 0
             for task in targets:
+                if active_duplicate(self.tasks, task.output, exclude=task) is not None:
+                    continue
                 self._requeue_task(task)
+                requeued += 1
+            if not requeued:
+                return
             self._refresh_task_rows()
             self._refresh_history_rows()
             self._save_tasks()
-            self.append_log(f"从历史记录重新排队 {len(targets)} 个任务。")
+            self.append_log(f"从历史记录重新排队 {requeued} 个任务。")
             self._ensure_queue()
 
         def load_to_list() -> None:

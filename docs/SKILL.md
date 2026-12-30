@@ -36,6 +36,8 @@ Windows 桌面批量视频工具：FFmpeg 流复制无损拼接优先，参数�
 - 测试用临时目录 + `VIDEOMERGER_TASKS` 隔离队列文件；`config.json`、`tasks.json` 不入库。
 - 健壮性回归 `test_round7_robustness.py` 无头命令行复验：ffmpeg 缺失/素材不存在/损坏/自检失败/盘满五类守卫文案与详情（`task_reason`）+ 留栈日志入口；长任务取消后子进程真退出、无半截成片、源片 SHA-256 不变；中文+空格+>200 字符路径下合并/裁剪/抽帧成功；启停 20 轮 config 完好、无 after 告警。
 - 布局边界回归 `test_layout_bounds.py`：1.0/1.25/1.5 三档 `tk scaling` 各建 withdraw 主窗，遍历已映射控件断言右/下边缘不越界（越界清单 0 条）；`build_error_text(kind, detail)` 纯函数统一四类异常文案（ffmpeg_missing/source_broken/verify_failed/disk_full），守卫与盘满/自检弹窗均走该口径。启动参数 `--ui-scale <float>` 只调 Tk 字号缩放，默认 1.0 不变，供三档无头复核。
+- **失败重试与去重（第九轮）**：可重试状态仅 `失败 / 已中断 / 已取消`（`RETRYABLE_STATUSES`），经 `retry_task(task)` 回退到「排队中」；同一输出名只允许一条活跃任务，`active_duplicate(tasks, output, exclude)` 命中同 output 的其它活跃任务即拒绝重试、不新增条目；`完成 / 完成·自检异常` 不可重试。状态链路必须可断言：`失败 → 排队中 → 执行中 → 完成`。重试按钮文案随是否存在可重试任务切换「重试此次 / 重试失败」，`_refresh_task_rows` 末尾刷新按钮时用 `getattr` 兜底，兼容只挂部分方法的轻量壳测试。
+- 重试回归 `test_round9_retry.py`：无头断言状态序列、同输出活跃计数=1、重复重试不新增条目、完成态不可重试；收尾后 `tasks.json` 可解析、顶层键 `{version, saved_at, tasks}` 不变、每条任务键集合与 `task_to_dict` 一致；`config.json` 重试前后均可解析、键集合一致。
 
 ## 发版与分发
 
