@@ -35,6 +35,7 @@ FILES = [
     "test_layout_bounds.py",
     "test_round9_retry.py",
     "test_round10_e2e.py",
+    "test_round11_release.py",
 ]
 log = DIR / "tests" / "_all_tests.log"
 lines = []

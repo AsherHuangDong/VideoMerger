@@ -5,7 +5,7 @@ from pathlib import Path
 
 # 应用名称与版本号（唯一出处；打包脚本、标题栏、变更日志都从这里取）
 APP_NAME = "VideoMerger"
-APP_VERSION = "0.2.8"
+APP_VERSION = "0.2.9"
 
 
 def _resolve_base_dir() -> Path:
