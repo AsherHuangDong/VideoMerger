@@ -35,6 +35,7 @@ Windows 桌面批量视频工具：FFmpeg 流复制无损拼接优先，参数�
 - 复制视频流保持 `-fps_mode passthrough`，不走 CFR 重采样；重编码/remux 产物重新 probe 时长与帧数。
 - 测试用临时目录 + `VIDEOMERGER_TASKS` 隔离队列文件；`config.json`、`tasks.json` 不入库。
 - 健壮性回归 `test_round7_robustness.py` 无头命令行复验：ffmpeg 缺失/素材不存在/损坏/自检失败/盘满五类守卫文案与详情（`task_reason`）+ 留栈日志入口；长任务取消后子进程真退出、无半截成片、源片 SHA-256 不变；中文+空格+>200 字符路径下合并/裁剪/抽帧成功；启停 20 轮 config 完好、无 after 告警。
+- 布局边界回归 `test_layout_bounds.py`：1.0/1.25/1.5 三档 `tk scaling` 各建 withdraw 主窗，遍历已映射控件断言右/下边缘不越界（越界清单 0 条）；`build_error_text(kind, detail)` 纯函数统一四类异常文案（ffmpeg_missing/source_broken/verify_failed/disk_full），守卫与盘满/自检弹窗均走该口径。启动参数 `--ui-scale <float>` 只调 Tk 字号缩放，默认 1.0 不变，供三档无头复核。
 
 ## 发版与分发
 

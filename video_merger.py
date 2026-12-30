@@ -117,6 +117,8 @@ from merger.utils import (
     format_size, total_source_size, short_text, task_reason,
     trims_to_csv, parse_trims_csv,
     normalize_path, check_free_space, cleanup_temps, delete_partial_output,
+    build_error_text, ERR_FFMPEG_MISSING, ERR_SOURCE_BROKEN,
+    ERR_VERIFY_FAILED, ERR_DISK_FULL,
 )
 from merger.models import (
     MergeTask, task_to_dict, task_from_dict,
@@ -5681,7 +5683,7 @@ class VideoMergerApp:
         source_size = total_source_size(ordered_paths)
         enough, space_msg = self.check_free_space(output, source_size)
         if not enough:
-            messagebox.showerror("磁盘空间不足", space_msg)
+            messagebox.showerror("磁盘空间不足", build_error_text(ERR_DISK_FULL, space_msg))
             return
 
         crf_text = self.crf_var.get().split("（", 1)[0]
@@ -6501,7 +6503,7 @@ class VideoMergerApp:
         # 空间预检：目标盘放不下就先提示，别等合并到一半失败
         enough, space_msg = self.check_free_space(output, source_size)
         if not enough:
-            messagebox.showerror("磁盘空间不足", space_msg)
+            messagebox.showerror("磁盘空间不足", build_error_text(ERR_DISK_FULL, space_msg))
             return
         head_trims = [(0.0, 0.0)] * len(oc["intro_paths"])
         tail_trims = [(0.0, 0.0)] * len(oc["outro_paths"])
@@ -6616,7 +6618,7 @@ class VideoMergerApp:
         )
         enough, space_msg = self.check_free_space(folder, total_needed)
         if not enough:
-            messagebox.showerror("磁盘空间不足", space_msg)
+            messagebox.showerror("磁盘空间不足", build_error_text(ERR_DISK_FULL, space_msg))
             return
 
         crf_text = self.crf_var.get().split("（", 1)[0]
@@ -6793,7 +6795,7 @@ class VideoMergerApp:
             str(Path(ffmpeg).with_name("ffprobe.exe")) if ffmpeg else None,
         )
         if not ffmpeg or not ffprobe:
-            task.error = "找不到 FFmpeg，请在设置里指定 ffmpeg.exe"
+            task.error = build_error_text(ERR_FFMPEG_MISSING)
             return False
         task.ffmpeg, task.ffprobe = ffmpeg, ffprobe
         missing = [p for p in task.paths if not Path(p).is_file()]
@@ -6810,7 +6812,8 @@ class VideoMergerApp:
                 try:
                     info = probe(path, ffprobe)
                 except Exception as exc:  # noqa: BLE001
-                    task.error = f"{Path(path).name}：{exc}"
+                    task.error = build_error_text(
+                        ERR_SOURCE_BROKEN, f"{Path(path).name}：{exc}")
                     return False
             infos.append(info)
         task.infos = infos
@@ -7942,7 +7945,7 @@ class VideoMergerApp:
         elif ok:
             task.status = "完成·自检异常"
             task.progress = 1.0
-            task.error = detail
+            task.error = build_error_text(ERR_VERIFY_FAILED, detail)
         else:
             task.status = "失败"
             task.error = message
@@ -8260,9 +8263,27 @@ class VideoMergerApp:
         self.root.destroy()
 
 
+def _parse_ui_scale(argv: list[str]) -> float:
+    """解析 ``--ui-scale <float>``，只调整 Tk 字号缩放；缺省 / 非法回到 1.0。
+
+    仅用于三档缩放（1.0 / 1.25 / 1.5）无头布局复核，不改动配置与界面布局逻辑。
+    """
+    for i, arg in enumerate(argv):
+        if arg == "--ui-scale" and i + 1 < len(argv):
+            try:
+                scale = float(argv[i + 1])
+            except ValueError:
+                return 1.0
+            return scale if scale > 0 else 1.0
+    return 1.0
+
+
 def main() -> None:
+    ui_scale = _parse_ui_scale(sys.argv[1:])
     root = DndTk() if DndTk is not None else tk.Tk()
     root.withdraw()  # 先隐藏，构建完并定位好再显示，避免默认位置闪一下
+    if ui_scale != 1.0:
+        root.tk.call("tk", "scaling", ui_scale)
     app = VideoMergerApp(root)
     root.deiconify()
     root.update_idletasks()

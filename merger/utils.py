@@ -350,6 +350,36 @@ def normalize_path(path: str) -> str:
         return path.lower()
 
 
+#: 异常类别（供弹窗 / 历史 / 日志统一文案口径，无头回归可直接断言）
+ERR_FFMPEG_MISSING = "ffmpeg_missing"
+ERR_SOURCE_BROKEN = "source_broken"
+ERR_VERIFY_FAILED = "verify_failed"
+ERR_DISK_FULL = "disk_full"
+
+
+def build_error_text(kind: str, detail: str = "") -> str:
+    """按异常类别生成统一的用户可读文案。
+
+    detail 为具体补充（文件名、异常信息、自检详情、盘满说明等）。
+    纯函数、不依赖界面控件，便于无头回归直接断言关键文案。
+    """
+    detail = str(detail or "").strip()
+    if kind == ERR_FFMPEG_MISSING:
+        base = "找不到 FFmpeg，请在设置里指定 ffmpeg.exe"
+        return f"{base}（{detail}）" if detail else base
+    if kind == ERR_SOURCE_BROKEN:
+        if detail:
+            return f"素材无法读取：{detail}"
+        return "素材无法读取，请检查文件是否损坏或被占用。"
+    if kind == ERR_VERIFY_FAILED:
+        if detail:
+            return f"自检未通过：{detail}"
+        return "自检未通过：输出时长/帧数与预期不符。"
+    if kind == ERR_DISK_FULL:
+        return detail or "目标盘空间不足，请更换输出目录或清理空间。"
+    return detail or "合并失败，请查看运行日志。"
+
+
 def check_free_space(target: str, needed_bytes: int) -> tuple[bool, str]:
     """检查目标盘可用空间是否够放得下输出。"""
     try:
