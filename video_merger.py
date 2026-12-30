@@ -125,6 +125,13 @@ from merger.models import (
 from merger.config import (
     DEFAULTS, delete_preset, get_presets, load_config, save_config, save_preset,
 )
+from merger.delete_policy import (
+    ACTIVE_STATUSES, DECISION_DELETE, DECISION_KEEP, REASON_PARTIAL,
+    decide_source_deletion,
+)
+from merger.audit import (
+    CHANNEL_NONE, CHANNEL_RECYCLE_BIN, record_delete_decision,
+)
 from merger.ui_constants import (
     NAME_TEMPLATE_CHOICES, STATUS_TAG_COLORS,
     REENCODE_MODES, MODE_CODEC, MODE_CODEC_LABEL,
@@ -7823,49 +7830,54 @@ class VideoMergerApp:
     def _auto_delete_sources(self, task: MergeTask, verified: bool) -> None:
         """自检通过后，把这次合并用过的素材删掉（移到回收站）。
 
-        只有 verified 才动手：自检异常 / 失败 / 取消一律保留素材原样。
+        判定全部走 merger.delete_policy 纯函数；本方法只负责取开关、落审计、
+        把可删路径交给回收站通道。只有 verified 才动手：自检异常 / 失败 /
+        取消一律保留素材原样，判定分支与旧行为逐条一致，不新增删除条件。
         """
-        if not verified or task.mode == "playlist":
-            return
-        if not self.auto_delete_var.get():
-            return
-        if task.effective_duration or task.is_replace:
-            # 这次合并只用了素材的一部分（时间裁剪 / 片段替换）：删掉原片会连带
-            # 丢掉没参与合并的画面，所以这类任务一律保留素材。
-            self.append_log(
-                "本次任务是时间裁剪或片段替换，素材里还有没用到的内容，为避免误删已保留素材。"
+        # 被其他活动任务占用的素材（同一素材出不同成片时不能删）
+        occupied_paths: set[str] = {
+            path for other in self.tasks
+            if other is not task and other.status in ACTIVE_STATUSES
+            for path in other.paths
+        }
+        decision = decide_source_deletion(
+            verified=verified,
+            mode=task.mode,
+            is_replace=task.is_replace,
+            effective_duration=task.effective_duration,
+            paths=task.paths,
+            output=task.output,
+            protected_paths=task.protected_paths,
+            occupied_paths=occupied_paths,
+            auto_delete_enabled=self.auto_delete_var.get(),
+        )
+        task_id = task.label or task.output
+        if decision.decision == DECISION_KEEP:
+            if decision.reason_code == REASON_PARTIAL:
+                # 这次合并只用了素材的一部分（时间裁剪 / 片段替换）：删掉原片会
+                # 连带丢掉没参与合并的画面，所以这类任务一律保留素材。
+                self.append_log(
+                    "本次任务是时间裁剪或片段替换，素材里还有没用到的内容，为避免误删已保留素材。"
+                )
+            record_delete_decision(
+                task_id=task_id,
+                decision=decision.decision,
+                reason=decision.reason_code,
+                files=decision.files,
+                channel=CHANNEL_NONE,
+                excluded=decision.excluded,
             )
             return
-        try:
-            output_path = Path(task.output).resolve()
-        except OSError:
-            output_path = Path(task.output)
-        candidates: list[str] = []
-        protected = {Path(p).resolve() for p in getattr(task, "protected_paths", [])}
-        for path in task.paths:
-            try:
-                if not Path(path).is_file():
-                    continue
-                if Path(path).resolve() == output_path:
-                    continue  # 输出文件和素材同名同路径时绝不删
-                if Path(path).resolve() in protected:
-                    continue  # 片头/片尾模板复用，不参与自动删除
-            except OSError:
-                continue
-            candidates.append(path)
-        # 还有别的任务要用同一批素材（例如同一素材出不同成片）时不能删
-        busy_paths: set[str] = set()
-        for other in self.tasks:
-            if other is task or other.status not in (
-                "排队中", "执行中", "暂停中", "已暂停", "取消中"
-            ):
-                continue
-            busy_paths.update(other.paths)
-        if busy_paths:
-            candidates = [p for p in candidates if p not in busy_paths]
-        if not candidates:
-            return
-        deleted, failed = delete_files_to_recycle_bin(candidates)
+        deleted, failed = delete_files_to_recycle_bin(decision.files)
+        record_delete_decision(
+            task_id=task_id,
+            decision=DECISION_DELETE,
+            reason=decision.reason_code,
+            files=deleted,
+            channel=CHANNEL_RECYCLE_BIN,
+            excluded=decision.excluded,
+            failed=failed,
+        )
         if deleted:
             self._forget_paths(deleted)
             names = "、".join(Path(p).name for p in deleted[:4])

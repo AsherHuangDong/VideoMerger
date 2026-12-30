@@ -23,6 +23,8 @@ from _fixture import FFMPEG, FFPROBE  # noqa: E402
 
 os.environ["VIDEOMERGER_TASKS"] = os.path.join(
     tempfile.gettempdir(), f"vm_tasks_replace_{os.getpid()}.json")
+os.environ["VIDEOMERGER_AUDIT"] = os.path.join(
+    tempfile.gettempdir(), f"vm_audit_replace_{os.getpid()}.jsonl")
 TASKS_FILE = Path(os.environ["VIDEOMERGER_TASKS"])
 if TASKS_FILE.exists():
     TASKS_FILE.unlink()

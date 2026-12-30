@@ -12,6 +12,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 os.environ["VIDEOMERGER_TASKS"] = os.path.join(
     tempfile.gettempdir(), f"vm_tasks_intro_{os.getpid()}.json")
+os.environ["VIDEOMERGER_AUDIT"] = os.path.join(
+    tempfile.gettempdir(), f"vm_audit_intro_{os.getpid()}.jsonl")
 
 import video_merger as vm  # noqa: E402
 

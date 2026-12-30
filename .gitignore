@@ -1,6 +1,7 @@
 # --- 本地运行数据（含个人路径与队列记录，不进版本库）---
 config.json
 tasks.json
+delete_audit.jsonl
 
 # --- Python 缓存 ---
 __pycache__/
