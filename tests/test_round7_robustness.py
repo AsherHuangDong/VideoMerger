@@ -74,6 +74,8 @@ def stub_dialogs() -> None:
     vm.messagebox.showwarning = lambda *a, **k: None
     vm.messagebox.showerror = lambda *a, **k: print("   [ERROR]", a, flush=True)
     vm.messagebox.askyesno = lambda *a, **k: True
+    # 隔离配置落盘：on_close 仍走完退出/取消 after 路径，但不写真实 config.json
+    vm.save_config = lambda *a, **k: None
 
 
 def sync_probe(self) -> None:
