@@ -2,6 +2,7 @@
 config.json
 tasks.json
 delete_audit.jsonl
+seam_evidence/
 
 # --- Python 缓存 ---
 __pycache__/

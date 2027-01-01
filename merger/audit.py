@@ -9,12 +9,15 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import time
 from pathlib import Path
 
 from merger.constants import BASE_DIR
 
 AUDIT_FILE = "delete_audit.jsonl"
+#: 接缝抽检证据 JSON 落盘目录（与删除决策审计同一可写数据目录）。
+SEAM_EVIDENCE_DIR = "seam_evidence"
 
 #: 删除通道：素材走回收站（可还原）；保留决策不落删除通道。
 CHANNEL_RECYCLE_BIN = "recycle_bin"
@@ -25,6 +28,24 @@ def audit_path() -> Path:
     """审计 JSONL 路径；环境变量优先，便于测试隔离与便携部署。"""
     override = os.environ.get("VIDEOMERGER_AUDIT")
     return Path(override) if override else BASE_DIR / AUDIT_FILE
+
+
+def _safe_stem(task_id: str, output: str) -> str:
+    """从任务标识 / 成片路径取一个可安全进文件名的短词。"""
+    raw = task_id or Path(output).stem if output else ""
+    raw = re.sub(r'[\\/:*?"<>|\s]+', "_", raw.strip())
+    return raw[:40] or "seam"
+
+
+def seam_evidence_path(task_id: str, output: str) -> Path:
+    """接缝抽检证据 JSON 路径；与删源审计同一可写目录，环境变量隔离。
+
+    文件名含任务标识与 epoch 秒，同一任务多次抽检各自成文件、不互相覆盖。
+    """
+    directory = audit_path().parent / SEAM_EVIDENCE_DIR
+    stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime())
+    epoch = int(time.time())
+    return directory / f"seam_audit_{_safe_stem(task_id, output)}_{stamp}_{epoch}.json"
 
 
 def record_delete_decision(

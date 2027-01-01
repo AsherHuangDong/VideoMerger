@@ -1,11 +1,18 @@
 # -*- coding: utf-8 -*-
 """按顺序跑全部测试文件，只把每个的结尾几行汇总下来。"""
+import os
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 PY = sys.executable
 DIR = Path(__file__).resolve().parent.parent
+
+# 统一隔离审计目录：删源决策 JSONL 与接缝抽检证据都落到临时目录，
+# 不往工程根写本地运行数据；子进程继承父进程环境变量。
+_audit_tmp = Path(tempfile.mkdtemp(prefix="vm_all_audit_"))
+os.environ.setdefault("VIDEOMERGER_AUDIT", str(_audit_tmp / "delete_audit.jsonl"))
 FILES = [
     "test_trim.py", "test_unify_canvas.py", "test_seam_timeline.py",
     "test_concat_duration.py",
@@ -37,6 +44,7 @@ FILES = [
     "test_round10_e2e.py",
     "test_round11_release.py",
     "test_round12_seam_edit.py",
+    "test_round13_seam_link.py",
 ]
 log = DIR / "tests" / "_all_tests.log"
 lines = []

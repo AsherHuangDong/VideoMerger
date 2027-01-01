@@ -136,6 +136,7 @@ from merger.delete_policy import (
 )
 from merger.audit import (
     CHANNEL_NONE, CHANNEL_RECYCLE_BIN, record_delete_decision,
+    seam_evidence_path,
 )
 from merger.ui_constants import (
     NAME_TEMPLATE_CHOICES, STATUS_TAG_COLORS,
@@ -8010,10 +8011,9 @@ class VideoMergerApp:
             check_silence=True,
         )
         # 接缝自动抽检：时长对齐 + 关键帧分布 + 画面连续性，分级 OK / 需人工；
-        # 结构化结果挂到任务，只附加提示，不翻转自检通过/失败判定。
+        # 结构化结果落证据 JSON 并绑到任务，只附加提示，不翻转自检通过/失败判定。
         try:
-            seam_audit = audit_seams(str(output), infos, task.ffmpeg, ffprobe)
-            task.seam_audit = seam_audit
+            seam_audit = self._run_seam_audit(task, str(output), infos)
             if seam_audit.get("status") == "needs_review" and seam_audit.get("message"):
                 detail = f"{detail}  ⚠ {seam_audit['message']}"
             review = review_seams(str(output), infos, task.ffmpeg, ffprobe)
@@ -8025,6 +8025,35 @@ class VideoMergerApp:
         except Exception as exc:  # noqa: BLE001 - 复核异常不影响主自检结论
             record_exception(exc, "接缝复核")
         return verified, detail
+
+    def _run_seam_audit(self, task: MergeTask, output: str, infos: list) -> dict:
+        """合并完跑接缝抽检：自动落证据 JSON，把路径绑到队列条目。
+
+        只产出抽检结论与证据，不翻转自检通过/失败；落盘 / 解析异常一律吞掉，
+        不影响合并主流程。返回结构化抽检结果（含 evidence_path）。
+        """
+        result: dict = {}
+        try:
+            ffprobe = find_binary(
+                "ffprobe",
+                str(Path(task.ffmpeg).with_name("ffprobe.exe")) if task.ffmpeg else None,
+            )
+            evidence_path = seam_evidence_path(task.label or task.output, output)
+            meta = {
+                "task_id": task.label or task.output,
+                "label": task.label,
+                "output": output,
+                "saved_at": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime()),
+                "evidence_path": str(evidence_path),
+            }
+            result = audit_seams(
+                output, infos, task.ffmpeg, ffprobe,
+                evidence_path=str(evidence_path), meta=meta,
+            )
+            task.seam_audit = result
+        except Exception as exc:  # noqa: BLE001 - 复核异常不影响主自检结论
+            record_exception(exc, "接缝抽检落证据")
+        return result
 
     def _auto_delete_sources(self, task: MergeTask, verified: bool) -> None:
         """自检通过后，把这次合并用过的素材删掉（移到回收站）。
@@ -8303,6 +8332,7 @@ class VideoMergerApp:
                 task.status = "完成" if verified else "完成·自检异常"
                 task.progress = 1.0
                 task.error = "" if verified else detail
+                self._run_seam_audit(task, output, task.infos)
                 self._update_task_row(task)
             try:
                 info = probe(output, ffprobe)

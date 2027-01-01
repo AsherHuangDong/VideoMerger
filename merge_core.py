@@ -3241,6 +3241,7 @@ def audit_seams(
     ffprobe: str,
     evidence_path: Optional[str] = None,
     window: float = 0.12,
+    meta: Optional[dict] = None,
 ) -> dict:
     """接缝自动抽检：时长对齐 + 关键帧分布 + 两侧画面连续性，自动分级。
 
@@ -3268,6 +3269,8 @@ def audit_seams(
         "notes": [],
         "message": "",
     }
+    if meta:
+        result.update(meta)
     if not ffmpeg or not Path(ffmpeg).is_file():
         result["skipped_reason"] = "ffmpeg 不可用，跳过接缝抽检"
         return _dump_seam_evidence(result, evidence_path)

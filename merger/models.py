@@ -118,7 +118,17 @@ def task_to_dict(task: MergeTask) -> dict:
         "canvas_ratio": task.canvas_ratio,
         "protected_paths": list(task.protected_paths or []),
         "metadata": dict(task.metadata or {}),
+        "seam_audit": _persist_seam_audit(task.seam_audit),
     }
+
+
+def _persist_seam_audit(seam_audit: dict | None) -> dict:
+    """落盘接缝抽检摘要：只留结论与证据绑定字段，明细留在证据 JSON 文件里。"""
+    if not isinstance(seam_audit, dict):
+        return {}
+    keep = ("status", "message", "skipped_reason", "evidence_path",
+            "saved_at", "task_id", "label", "output")
+    return {key: seam_audit[key] for key in keep if key in seam_audit}
 
 
 def task_matches_keyword(task: MergeTask, kw: str) -> bool:
@@ -210,6 +220,8 @@ def task_from_dict(record: dict) -> MergeTask | None:
             canvas_ratio=str(record.get("canvas_ratio") or "auto"),
             protected_paths=[str(p) for p in (record.get("protected_paths") or [])],
             metadata=dict(record.get("metadata") or {}) if isinstance(record.get("metadata"), dict) else {},
+            seam_audit=dict(record.get("seam_audit") or {})
+            if isinstance(record.get("seam_audit"), dict) else {},
         )
     except (TypeError, ValueError, KeyError):
         return None
