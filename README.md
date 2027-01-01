@@ -86,6 +86,7 @@ pwsh scripts/build_release.ps1
 打包产物在 `dist/` 下：`VideoMerger.exe` 与按版本号命名的副本
 `VideoMerger-<版本号>.exe`；版本号唯一出处为 `merger/constants.py` 的 `APP_VERSION`。
 `build/`、`dist/`、`*.spec` 均已在 `.gitignore` 中排除，不进入版本库。
+发布物路径、数据目录与版本号权威口径见 [docs/release-unit.md](docs/release-unit.md)。
 
 ## 测试
 
