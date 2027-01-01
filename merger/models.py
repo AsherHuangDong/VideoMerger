@@ -71,6 +71,8 @@ class MergeTask:
     protected_paths: list[str] = field(default_factory=list)
     # 成片容器元数据标签（title/artist/comment/date），空字典=不写标签
     metadata: dict = field(default_factory=dict)
+    # 接缝自动抽检结构化结果（merge_core.audit_seams 产出）；仅界面/当次运行用，不落盘
+    seam_audit: dict = field(default_factory=dict)
 
 
 def task_to_dict(task: MergeTask) -> dict:

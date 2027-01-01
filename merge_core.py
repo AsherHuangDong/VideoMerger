@@ -3178,6 +3178,190 @@ def review_seams(
     return result
 
 
+# ---------------------------------------------------------------- 接缝自动抽检
+
+# 抽检判据尺度（秒）；时长阈值沿用 ``verify_output`` 的 1.0s 口径。
+SEAM_DURATION_TOL = 1.0
+# 接缝距最近关键帧超过该秒数（约一个 GOP）即提示人工确认；重编码成片 GOP 由编码器决定。
+SEAM_KEYFRAME_TOL = 1.0
+
+
+def _keyframe_times(path: str, ffprobe: str) -> list[float]:
+    """返回成片关键帧 ``pts_time`` 列表（秒，升序）。
+
+    探测失败 / 读不到帧返回空列表；调用方据此把关键帧检查记为「不适用」，
+    不据此判坏。
+    """
+    if not ffprobe or not Path(ffprobe).is_file():
+        return []
+    cmd = [
+        ffprobe, "-v", "error", "-select_streams", "v:0",
+        "-show_entries", "frame=key_frame,pts_time", "-of", "csv=p=0", path,
+    ]
+    try:
+        result = subprocess.run(
+            cmd, capture_output=True, text=True, encoding="utf-8",
+            errors="replace", timeout=120, creationflags=no_window_flags(),
+        )
+    except (OSError, subprocess.SubprocessError, subprocess.TimeoutExpired):
+        return []
+    times: list[float] = []
+    for line in (result.stdout or "").splitlines():
+        parts = [p for p in line.strip().split(",") if p != ""]
+        if len(parts) >= 2 and parts[0] == "1":
+            try:
+                times.append(float(parts[1]))
+            except ValueError:
+                continue
+    return sorted(times)
+
+
+def _nearest_keyframe(at: float, keyframes: list[float]) -> tuple[Optional[float], Optional[float]]:
+    """返回距接缝时刻最近的关键帧时间戳与距离；无关键帧返回 (None, None)。"""
+    if not keyframes:
+        return None, None
+    nearest = min(keyframes, key=lambda t: abs(t - at))
+    return nearest, abs(nearest - at)
+
+
+def _dump_seam_evidence(result: dict, evidence_path: Optional[str]) -> dict:
+    """把抽检结论落为 JSON 证据文件；路径为空则不落盘。"""
+    if evidence_path:
+        target = Path(evidence_path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(
+            json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
+    return result
+
+
+def audit_seams(
+    output: str,
+    infos: list[MediaInfo],
+    ffmpeg: Optional[str],
+    ffprobe: str,
+    evidence_path: Optional[str] = None,
+    window: float = 0.12,
+) -> dict:
+    """接缝自动抽检：时长对齐 + 关键帧分布 + 两侧画面连续性，自动分级。
+
+    分级 ``status``：
+
+    - ``ok``：时长对齐通过、各接缝抽帧成功、无黑帧 / 关键帧偏远。
+    - ``needs_review``：存在需人工确认的问题（时长未对齐、黑帧、抽帧失败、关键帧偏远）。
+    - ``skipped``：工具不可用 / 单段素材 / 探测失败，本次未形成判定。
+
+    不翻转既有自检的通过 / 失败结论，只产出抽检结论与依据；``evidence_path``
+    给定时把结构化证据写为 JSON（含接缝时刻、两侧亮度、帧差、最近关键帧与距离、
+    问题清单）。
+    """
+    result: dict[str, object] = {
+        "output": str(output),
+        "status": "skipped",
+        "skipped_reason": "",
+        "expected_duration": 0.0,
+        "actual_duration": 0.0,
+        "duration_delta": None,
+        "duration_aligned": None,
+        "keyframes": [],
+        "seams": [],
+        "problems": [],
+        "notes": [],
+        "message": "",
+    }
+    if not ffmpeg or not Path(ffmpeg).is_file():
+        result["skipped_reason"] = "ffmpeg 不可用，跳过接缝抽检"
+        return _dump_seam_evidence(result, evidence_path)
+    if not infos or len(infos) < 2:
+        result["status"] = "ok"
+        result["skipped_reason"] = "单段素材，无接缝"
+        result["message"] = "单段素材，无接缝"
+        return _dump_seam_evidence(result, evidence_path)
+
+    try:
+        info = probe(output, ffprobe)
+    except Exception as exc:  # noqa: BLE001
+        record_exception(exc, f"接缝抽检探测 {Path(output).name}")
+        result["skipped_reason"] = f"探测失败：{exc}"
+        return _dump_seam_evidence(result, evidence_path)
+    width, height = info.width, info.height
+    if not width or not height:
+        result["skipped_reason"] = "读不到画面尺寸，跳过接缝抽检"
+        return _dump_seam_evidence(result, evidence_path)
+
+    durations = [max(0.0, (item.video_duration or item.duration or 0.0)) for item in infos]
+    expected = sum(durations)
+    actual = info.video_duration or info.duration or 0.0
+    duration_delta = abs(actual - expected) if expected > 0 else None
+    duration_aligned = (expected <= 0) or (duration_delta is not None
+                                          and duration_delta <= SEAM_DURATION_TOL)
+    result["expected_duration"] = round(expected, 3)
+    result["actual_duration"] = round(actual, 3)
+    result["duration_delta"] = round(duration_delta, 3) if duration_delta is not None else None
+    result["duration_aligned"] = duration_aligned
+    problems: list[str] = result["problems"]  # type: ignore[assignment]
+    if not duration_aligned and duration_delta is not None:
+        problems.append(
+            f"时长未对齐（预期 {expected:.2f}s，实际 {actual:.2f}s，差 {duration_delta:.2f}s）")
+
+    keyframes = _keyframe_times(output, ffprobe)
+    result["keyframes"] = [round(t, 3) for t in keyframes]
+    if not keyframes:
+        result["notes"].append("关键帧分布探测不到，关键帧检查记为不适用")
+
+    points = seam_cut_points(durations)
+    half = max(0.03, min(window, min(durations) / 2 if durations else window))
+    seams: list[dict] = []
+    for index, at in enumerate(points):
+        left_name = Path(infos[index].path).name
+        right_name = Path(infos[index + 1].path).name
+        prev = _grab_frame_raw(output, at - half, width, height, ffmpeg)
+        nxt = _grab_frame_raw(output, at + half, width, height, ffmpeg)
+        entry: dict[str, object] = {
+            "index": index + 1, "at": round(at, 3),
+            "left": left_name, "right": right_name,
+            "issues": [], "luma_left": None, "luma_right": None, "diff": None,
+            "nearest_keyframe": None, "keyframe_distance": None,
+        }
+        issues: list[str] = []
+        if prev is None or nxt is None:
+            issues.append("接缝处抽帧失败，未能判定")
+            problems.append(f"第 {index + 1} 处接缝抽帧失败，未能判定")
+        else:
+            luma_left = _frame_luma(prev, width, height)
+            luma_right = _frame_luma(nxt, width, height)
+            diff = _frame_diff_rms(prev, nxt, width, height)
+            entry["luma_left"] = round(luma_left, 1)
+            entry["luma_right"] = round(luma_right, 1)
+            entry["diff"] = round(diff, 1)
+            if luma_left < SEAM_BLACK_LUMA or luma_right < SEAM_BLACK_LUMA:
+                issues.append("接缝处出现黑帧")
+                problems.append(f"第 {index + 1} 处接缝出现黑帧")
+            if diff <= SEAM_DUP_DIFF:
+                issues.append("接缝前后帧近乎重复（提示，需人工确认）")
+
+        nearest, kf_distance = _nearest_keyframe(at, keyframes)
+        entry["nearest_keyframe"] = round(nearest, 3) if nearest is not None else None
+        entry["keyframe_distance"] = round(kf_distance, 3) if kf_distance is not None else None
+        if keyframes and kf_distance is not None and kf_distance > SEAM_KEYFRAME_TOL:
+            issues.append(f"接缝距最近关键帧 {kf_distance:.2f}s，建议人工确认")
+            problems.append(
+                f"第 {index + 1} 处接缝距最近关键帧偏远（{kf_distance:.2f}s）")
+
+        entry["issues"] = issues
+        seams.append(entry)
+    result["seams"] = seams
+
+    if problems:
+        result["status"] = "needs_review"
+        result["message"] = f"抽检发现 {len(problems)} 项需人工确认：" + "；".join(problems)
+    else:
+        result["status"] = "ok"
+        result["message"] = (
+            f"已抽检 {len(seams)} 处接缝：时长对齐、关键帧与画面连续，未发现异常")
+    return _dump_seam_evidence(result, evidence_path)
+
+
+
 # ---------------------------------------------------------------- 音画漂移定位
 
 # 单段音画时长差超过此值（秒）即标可疑；段级口径比整片自检更敏感。

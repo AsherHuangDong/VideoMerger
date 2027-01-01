@@ -94,6 +94,7 @@ from merge_core import (
     select_mergeable_paths,
     drift_report,
     review_seams,
+    audit_seams,
     review_sources,
     resume_clip_plan,
     transfer_file_with_progress,
@@ -126,7 +127,8 @@ from merger.models import (
     task_matches_keyword, task_time_text, in_time_range,
 )
 from merger.config import (
-    DEFAULTS, delete_preset, get_presets, load_config, save_config, save_preset,
+    DEFAULTS, MODE_CHOICES, PRESET_CHOICES, TRIM_MODE_CHOICES,
+    delete_preset, get_presets, load_config, save_config, save_preset,
 )
 from merger.delete_policy import (
     ACTIVE_STATUSES, DECISION_DELETE, DECISION_KEEP, REASON_PARTIAL,
@@ -186,6 +188,9 @@ def _make_check_indicator_images(
 
 # ttk 勾选 indicator element 的全局递增序号（进程内跨窗口/实例唯一）。
 _CHECK_EL_COUNTER = 0
+
+# 可改参数的任务状态：尚未被 worker 接手（排队中 / 排队中被暂停）。
+EDITABLE_TASK_STATUSES = ("排队中", "已暂停")
 
 
 class VideoMergerApp:
@@ -707,6 +712,8 @@ class VideoMergerApp:
         self.remove_task_btn.pack(side=tk.LEFT)
         self.retry_btn = ttk.Button(bar3, text="重试失败", command=self.retry_failed_tasks, width=9)
         self.retry_btn.pack(side=tk.LEFT)
+        self.edit_task_btn = ttk.Button(bar3, text="编辑参数", command=self.edit_selected_task, width=9)
+        self.edit_task_btn.pack(side=tk.LEFT)
         self.history_btn = ttk.Button(bar3, text="历史记录", command=self.open_history_dialog, width=9)
         self.history_btn.pack(side=tk.LEFT, padx=(6, 0))
         self.name_preview_btn = ttk.Button(bar3, text="命名预览", command=self.open_name_preview, width=9)
@@ -6933,6 +6940,154 @@ class VideoMergerApp:
         if task.kind == "crop" and task.clip_plan:
             resume_clip_plan(task.clip_plan)
 
+    def apply_task_params(self, task: MergeTask, params: dict) -> bool:
+        """把参数写回同一任务对象；不可编辑状态拒绝且不改字段。
+
+        返回是否有字段被写回。不新建任务、不新增队列条目；非法枚举 / 越界值
+        丢弃对应字段，其余合法字段照常写回。可编辑状态：尚未被 worker 接手
+        （排队中 / 排队中被暂停）。
+        """
+        if task.status not in EDITABLE_TASK_STATUSES or task.started:
+            return False
+        applied = False
+        if "mode" in params:
+            mode = str(params["mode"])
+            if mode in MODE_CHOICES:
+                task.mode = mode
+                applied = True
+        if "crf" in params:
+            try:
+                crf = int(params["crf"])
+            except (TypeError, ValueError):
+                crf = -1
+            if 0 <= crf <= 51:
+                task.crf = crf
+                applied = True
+        if "preset" in params:
+            preset = str(params["preset"])
+            if preset in PRESET_CHOICES:
+                task.preset = preset
+                applied = True
+        if "trim_mode" in params:
+            trim_mode = str(params["trim_mode"])
+            if trim_mode in TRIM_MODE_CHOICES:
+                task.trim_mode = trim_mode
+                applied = True
+        if "unify_canvas" in params:
+            task.unify_canvas = bool(params["unify_canvas"])
+            applied = True
+        if "canvas_ratio" in params:
+            ratios = {value for _text, value in CANVAS_RATIO_CHOICES}
+            ratio = str(params["canvas_ratio"])
+            if ratio in ratios:
+                task.canvas_ratio = ratio
+                applied = True
+        if "output" in params:
+            output = str(params["output"]).strip()
+            if output:
+                task.output = output
+                applied = True
+        if "label" in params:
+            label = str(params["label"]).strip()
+            if label:
+                task.label = label
+                applied = True
+        return applied
+
+    def edit_selected_task(self) -> None:
+        """编辑单选队列任务的参数；写回同一任务，不另开新任务。"""
+        targets = self._selected_tasks()
+        if len(targets) != 1:
+            messagebox.showinfo("编辑参数", "请先在队列里选中一个任务（仅支持单选）。")
+            return
+        task = targets[0]
+        if task.status not in EDITABLE_TASK_STATUSES or task.started:
+            messagebox.showinfo(
+                "不可编辑",
+                "只有排队中（含已暂停、尚未开工）的任务能改参数；执行中或已结束的任务不可编辑。")
+            return
+
+        win = tk.Toplevel(self.root)
+        win.title("编辑任务参数")
+        win.transient(self.root)
+        win.resizable(False, False)
+        body = ttk.Frame(win, padding=(16, 14))
+        body.pack(fill=tk.BOTH, expand=True)
+        ttk.Label(body, text=f"编辑任务：{task.label or Path(task.output).name}",
+                  style="Title.TLabel").pack(anchor=tk.W)
+        grid = ttk.Frame(body)
+        grid.pack(fill=tk.X, pady=(10, 0))
+        grid.columnconfigure(1, weight=1)
+
+        def _row(row: int, label: str):
+            ttk.Label(grid, text=label, style="Hint.TLabel").grid(
+                row=row, column=0, sticky="w", pady=3)
+
+        mode_var = tk.StringVar(value=task.mode)
+        crf_var = tk.StringVar(value=str(task.crf))
+        preset_var = tk.StringVar(value=task.preset)
+        trim_var = tk.StringVar(value=task.trim_mode)
+        unify_var = tk.BooleanVar(value=task.unify_canvas)
+        ratio_var = tk.StringVar(value=task.canvas_ratio)
+        output_var = tk.StringVar(value=task.output)
+        label_var = tk.StringVar(value=task.label)
+
+        _row(0, "合并模式")
+        ttk.Combobox(grid, textvariable=mode_var, state="readonly",
+                     values=list(MODE_CHOICES)).grid(row=0, column=1, sticky="ew", padx=(12, 0))
+        _row(1, "CRF（0-51）")
+        ttk.Entry(grid, textvariable=crf_var, width=10).grid(row=1, column=1, sticky="w", padx=(12, 0))
+        _row(2, "编码预设")
+        ttk.Combobox(grid, textvariable=preset_var, state="readonly",
+                     values=list(PRESET_CHOICES)).grid(row=2, column=1, sticky="ew", padx=(12, 0))
+        _row(3, "裁剪方式")
+        ttk.Combobox(grid, textvariable=trim_var, state="readonly",
+                     values=list(TRIM_MODE_CHOICES)).grid(row=3, column=1, sticky="ew", padx=(12, 0))
+        _row(4, "统一画面")
+        ttk.Checkbutton(grid, text="横竖混排等比缩放补黑边", variable=unify_var).grid(
+            row=4, column=1, sticky="w", padx=(12, 0))
+        _row(5, "画面比例")
+        ttk.Combobox(grid, textvariable=ratio_var, state="readonly",
+                     values=[value for _t, value in CANVAS_RATIO_CHOICES]).grid(
+            row=5, column=1, sticky="ew", padx=(12, 0))
+        _row(6, "输出路径")
+        ttk.Entry(grid, textvariable=output_var).grid(row=6, column=1, sticky="ew", padx=(12, 0))
+        _row(7, "任务标签")
+        ttk.Entry(grid, textvariable=label_var).grid(row=7, column=1, sticky="ew", padx=(12, 0))
+
+        result = {"ok": False}
+
+        def confirm() -> None:
+            params = {
+                "mode": mode_var.get(),
+                "crf": crf_var.get(),
+                "preset": preset_var.get(),
+                "trim_mode": trim_var.get(),
+                "unify_canvas": unify_var.get(),
+                "canvas_ratio": ratio_var.get(),
+                "output": output_var.get(),
+                "label": label_var.get(),
+            }
+            if self.apply_task_params(task, params):
+                result["ok"] = True
+                win.destroy()
+            else:
+                messagebox.showwarning("未写回", "参数未通过校验，未改动任务。", parent=win)
+
+        btn_row = ttk.Frame(body)
+        btn_row.pack(fill=tk.X, pady=(14, 0))
+        ttk.Button(btn_row, text="取消", command=win.destroy, width=10).pack(side=tk.RIGHT)
+        ttk.Button(btn_row, text="保存参数", command=confirm,
+                   style="Accent.TButton", width=12).pack(side=tk.RIGHT, padx=(0, 8))
+
+        self._center_toplevel(win)
+        win.grab_set()
+        self.root.wait_window(win)
+        if result["ok"]:
+            self._refresh_task_rows()
+            self._save_tasks()
+            self.append_log(f"任务参数已更新：{task.label or Path(task.output).name}")
+
     def retry_task(self, task: MergeTask) -> bool:
         """单任务重试：可重试状态 → 按输出名去重 → 回排队。
 
@@ -7854,8 +8009,13 @@ class VideoMergerApp:
             source_has_audio=source_has_audio,
             check_silence=True,
         )
-        # 接缝复核：附加在自检结论之后，只提示可疑接缝，不翻转通过/失败判定。
+        # 接缝自动抽检：时长对齐 + 关键帧分布 + 画面连续性，分级 OK / 需人工；
+        # 结构化结果挂到任务，只附加提示，不翻转自检通过/失败判定。
         try:
+            seam_audit = audit_seams(str(output), infos, task.ffmpeg, ffprobe)
+            task.seam_audit = seam_audit
+            if seam_audit.get("status") == "needs_review" and seam_audit.get("message"):
+                detail = f"{detail}  ⚠ {seam_audit['message']}"
             review = review_seams(str(output), infos, task.ffmpeg, ffprobe)
             if review.get("message"):
                 detail = f"{detail}  ⚠ {review['message']}"
