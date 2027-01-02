@@ -2090,6 +2090,40 @@ def needs_reencode(info: MediaInfo, base: dict) -> tuple[bool, str]:
     return False, ""
 
 
+def hevc_mixed_paramset_risk(
+    infos: list[MediaInfo],
+    base: dict,
+    reencoded: list[int],
+) -> tuple[bool, str]:
+    """判断零损失批次是否存在跨编码器参数集不兼容风险。
+
+    HEVC（H.265）段的 SPS/PPS/VPS 参数集对编码器来源很敏感：外部下载的
+    HEVC 段与本工具 libx265 重编码段的位流语法/参考帧结构可能不一致。MP4
+    容器只保留一份全局 extradata，concat 流复制拼接后，解码器进入第二段会
+    沿用错误参数集，找不到参考帧（``Could not find ref with POC``）、RPS
+    构造失败，表现为接缝附近花屏/画面定格，音频独立流不受影响。
+
+    规则：目标编码为 HEVC、既有仓内重编码段、又有原样保留的外部源段时，
+    判为风险批，应放弃选择性流复制，整片统一重编码到同一套参数集。
+
+    - 全部段都合规（``reencoded`` 为空）：纯外部源段彼此接近，可直接流复制。
+    - 全部段都已重编码（``reencoded`` 覆盖全部）：参数集同源，无风险。
+    - H264/AV1 目标：编码器参数集兼容性好，不做此退避。
+
+    返回 ``(risk, reason)``；无风险时 ``reason`` 为空。
+    """
+    target = str(base.get("codec") or "h264").lower()
+    if target != "hevc":
+        return False, ""
+    total = len(infos)
+    if total == 0 or not reencoded or len(reencoded) >= total:
+        return False, ""
+    return True, (
+        "HEVC 混合批：外部原始段与仓内重编码段的参数集不一致，"
+        "流复制拼接会在接缝处参考帧错乱（花屏/定格），需整片统一重编码。"
+    )
+
+
 def build_single_reencode_cmd(
     input_path: str,
     output_path: str,
@@ -2585,8 +2619,11 @@ def prepare_selective(
         shutil.rmtree(workdir, ignore_errors=True)
         raise
     if force_all:
+        codec_label = {
+            "hevc": "HEVC", "h264": "H264", "av1": "AV1",
+        }.get(str(base.get("codec") or "").lower(), str(base.get("codec") or "").upper())
         note = (
-            f"H264 模式：{len(indices)} 个片段全部重编码为 H264 基准规格，"
+            f"{codec_label} 模式：{len(indices)} 个片段全部重编码为 {codec_label} 基准规格，"
             "并完整保留每一帧的原始时间轴（不做帧率转换，不会丢帧）。"
         )
     else:

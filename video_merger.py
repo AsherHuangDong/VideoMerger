@@ -58,6 +58,7 @@ from merge_core import (
     find_binary,
     group_paths_by_name,
     has_nvenc,
+    hevc_mixed_paramset_risk,
     make_temp_path,
     natural_cmp,
     natural_cmp_paths,
@@ -5613,6 +5614,9 @@ class VideoMergerApp:
             )
             flags = [needs_reencode(info, base_spec) for info in ordered_infos]
             reencoded = [i for i, (need, _) in enumerate(flags) if need]
+            hevc_risk, hevc_risk_reason = hevc_mixed_paramset_risk(
+                ordered_infos, base_spec, reencoded,
+            )
             self.append_log(
                 f"逐段判定：基准编码 {base_spec['codec'].upper()}"
                 f"（{len(ordered_infos)} 段中 {len(ordered_infos) - len(reencoded)} 段合规）。"
@@ -5630,21 +5634,17 @@ class VideoMergerApp:
                 details = "；".join(f"第 {i + 1} 段 {flags[i][1]}" for i in reencoded[:5])
                 if len(reencoded) > 5:
                     details += f" 等 {len(reencoded)} 段"
-                extra_note = ""
-                if base_spec.get("codec") == "hevc":
-                    extra_note = (
-                        " HEVC 少数派段用 CPU 快速预设（ultrafast，速度接近 NVENC）"
-                        "并写入段内参数集，避免 HEVC 段边界参考帧错乱花屏；"
-                        "原始 HEVC 段仍零损失。"
-                        " 注意：MP4 只有一个全局参数集，混合编码下若播放器用硬件解码，"
-                        "拖动到少数派段可能灰屏——正常播放不受影响；"
-                        "如遇灰屏请在播放器设置里改用软件解码（软解）。"
+                if hevc_risk:
+                    self.append_log(
+                        "  " + details + "。" + hevc_risk_reason
+                        + " 本批将整片统一重编码为同一套参数集，不再保留外部原始段直拼，"
+                        "以避免接缝处参考帧错乱导致的花屏/定格。"
                     )
-                self.append_log(
-                    "  " + details + "。将只重编码这些片段，"
-                    f"其余 {len(ordered_infos) - len(reencoded)} 个片段保持原始码流零损失。"
-                    + extra_note
-                )
+                else:
+                    self.append_log(
+                        "  " + details + "。将只重编码这些片段，"
+                        f"其余 {len(ordered_infos) - len(reencoded)} 个片段保持原始码流零损失。"
+                    )
             else:
                 self.append_log("  全部片段参数合规，直接流复制，画质零损失。")
             trailing = [i for i in ordered_infos if i.format_duration > i.video_duration + 0.5]
@@ -6064,8 +6064,14 @@ class VideoMergerApp:
                 exact_trims = trims if (has_trim and trim_mode == "exact") else None
 
                 if mode == "lossless":
+                    hevc_risk, hevc_risk_reason = hevc_mixed_paramset_risk(
+                        current_infos, base_spec, reencoded,
+                    )
                     if reencoded or exact_trims:
-                        if reencoded:
+                        if hevc_risk:
+                            on_log("检测到 " + hevc_risk_reason)
+                            on_log("本批放弃选择性流复制，整片统一重编码为同一套参数集，避免接缝花屏/定格。")
+                        elif reencoded:
                             on_log(f"正在单独重编码 {len(reencoded)} 个不合规片段，合规片段不参与编码...")
                         current_paths, current_infos, sel_dir, sel_indices, note = prepare_selective(
                             current_paths, current_infos, ffmpeg, ffprobe, base_spec,
@@ -6073,6 +6079,7 @@ class VideoMergerApp:
                             on_log=on_log, cancel_event=cancel_event,
                             pause_event=pause_event, on_pause_state=on_pause_state,
                             scale_mode=task.scale_mode or "plain",
+                            force_all=hevc_risk,
                             trims=exact_trims,
                             closed_interval=closed_trim,
                         )
@@ -6187,10 +6194,14 @@ class VideoMergerApp:
                 mode_label = "无损流复制" if mode == "lossless" else MODE_CODEC_LABEL.get(mode, "重编码")
                 on_log("模式：" + mode_label)
                 if task.reencoded and mode == "lossless":
-                    on_log(
-                        f"逐段处理：{len(task.reencoded)} 段单独重编码，"
-                        f"{len(infos) - len(task.reencoded)} 段保持原始码流。"
-                    )
+                    total_segments = len(infos)
+                    if len(task.reencoded) >= total_segments:
+                        on_log(f"逐段处理：全部 {total_segments} 段统一重编码为基准规格。")
+                    else:
+                        on_log(
+                            f"逐段处理：{len(task.reencoded)} 段单独重编码，"
+                            f"{total_segments - len(task.reencoded)} 段保持原始码流。"
+                        )
                 on_log("命令：" + " ".join(f'"{part}"' if " " in part else part for part in cmd))
                 ok, message = run_merge(
                     cmd, merge_duration, log_path, merge_progress, cancel_event,
