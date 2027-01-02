@@ -11,7 +11,7 @@ Windows 桌面批量视频工具：FFmpeg 流复制无损拼接优先，参数�
 
 - 项目根：`D:\tools\VideoMerger`
 - Python 3.12 解释器（PATH 上的 python 不可用）：`C:\Users\黄东\AppData\Local\Programs\Python\Python312\python.exe`
-- FFmpeg：`D:\ffmpeg-8.0.1-full_build\bin\ffmpeg.exe`，`ffprobe.exe` 同目录
+- FFmpeg：`D:\ffmpeg-9.1-full_build\bin\ffmpeg.exe`，`ffprobe.exe` 同目录（旧版 `D:\ffmpeg-8.0.1-full_build` 保留作回退）
 - Git：`https://github.com/AsherHuangDong/VideoMerger.git`，分支 `main`，public
 - 依赖：核心仅标准库（tkinter）；`tkinterdnd2` 为可选拖入库
 

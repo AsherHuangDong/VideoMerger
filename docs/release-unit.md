@@ -8,7 +8,7 @@
 
 - 产品名：VideoMerger（本地 Windows 桌面视频合并工具，PyInstaller onefile）
 - 源码仓库：`D:\tools\VideoMerger`，Git 远程 `https://github.com/AsherHuangDong/VideoMerger.git`，分支 `main`
-- 运行时：Python 3.12 打包进 onefile；FFmpeg / ffprobe **外置**，不随包携带，由用户在界面配置路径（默认探测 `D:\ffmpeg-8.0.1-full_build\bin\`）
+- 运行时：Python 3.12 打包进 onefile；FFmpeg / ffprobe **外置**，不随包携带，由用户在界面配置路径（当前实测 `D:\ffmpeg-9.1-full_build\bin\`，旧版 8.0.1 目录保留作回退）
 - 可重打包脚本：`scripts/build_release.ps1`（版本号从常量读取，脚本内不另写版本）
 
 ## 2. 发布物路径
