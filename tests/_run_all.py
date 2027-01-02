@@ -45,6 +45,7 @@ FILES = [
     "test_round11_release.py",
     "test_round12_seam_edit.py",
     "test_round13_seam_link.py",
+    "test_round14_seam_perf.py",
 ]
 log = DIR / "tests" / "_all_tests.log"
 lines = []

@@ -1341,8 +1341,10 @@ def measure_audio_volume(path: str, ffmpeg: Optional[str],
     if not ffmpeg or not Path(ffmpeg).exists() or not Path(path).exists():
         return None, None
     # volumedetect 的均值/峰值统计是 info 级日志，不能用 -v error 抑制，否则取不到音量行。
+    # 音量只取决于音频流，-vn 跳过视频解码：大成片不再把整段视频冗余解一遍，
+    # 否则收尾自检会在主线程上全片解码视频，长合集表现为“100% 卡死”。
     cmd = [
-        ffmpeg, "-nostdin", "-hide_banner",
+        ffmpeg, "-nostdin", "-hide_banner", "-vn",
         "-i", path, "-af", "volumedetect", "-f", "null", "-",
     ]
     try:
@@ -3194,9 +3196,11 @@ def _keyframe_times(path: str, ffprobe: str) -> list[float]:
     """
     if not ffprobe or not Path(ffprobe).is_file():
         return []
+    # 只读容器包索引（packet）取关键帧标志，不解码帧；frame= 逐帧枚举在长合集上
+    # 要扫描全部帧，分钟级才返回，packet 索引读取快一个数量级以上。
     cmd = [
         ffprobe, "-v", "error", "-select_streams", "v:0",
-        "-show_entries", "frame=key_frame,pts_time", "-of", "csv=p=0", path,
+        "-show_entries", "packet=pts_time,flags", "-of", "csv=p=0", path,
     ]
     try:
         result = subprocess.run(
@@ -3208,9 +3212,9 @@ def _keyframe_times(path: str, ffprobe: str) -> list[float]:
     times: list[float] = []
     for line in (result.stdout or "").splitlines():
         parts = [p for p in line.strip().split(",") if p != ""]
-        if len(parts) >= 2 and parts[0] == "1":
+        if len(parts) >= 2 and "K" in parts[1]:
             try:
-                times.append(float(parts[1]))
+                times.append(float(parts[0]))
             except ValueError:
                 continue
     return sorted(times)
