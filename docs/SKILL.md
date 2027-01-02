@@ -47,4 +47,5 @@ Windows 桌面批量视频工具：FFmpeg 流复制无损拼接优先，参数�
 - 打包：`pwsh scripts/build_release.ps1`，PyInstaller onefile + windowed；版本号唯一出处 `merger/constants.py` 的 `APP_VERSION`。
 - `dist/`、`build/`、`*.spec`、`config.json`、`tasks.json` 均 gitignore，**exe 不进 git**。
 - 分发入口为 GitHub Release：上传 `VideoMerger-<version>.exe` 与同名 `.sha256`；说明写明 Windows 10+、需 ffmpeg/ffprobe（或设置里指定路径）。
+- 正式发版必须对 `dist/VideoMerger-<version>.exe` 版本化副本冷启动取证（标题含版本号、退出码、启动耗时，证据落 release 目录 `cold-start.json`）；临时目录（`$env:TEMP`）冒烟出包只能自检打包链，不能替代正式 dist 版本化副本与冷启动回执。
 - 发版前在临时目录新 clone 一份，照 README 三条跑法从零实测并贴命令输出；README 跑不通先改 README 或补脚本。

@@ -88,3 +88,4 @@
 - 本文件只定义「发布物在哪、版本号以谁为准、数据写到哪」；不做验收判定，验收结论见 `CHANGELOG.md` 0.2.9 节与 `C:\Users\Public\release-r11\vm\report.json`。
 - 0.2.9 按董事长拍板**暂缓发布**：不重新打包、不发 Release；当前 `dist\` 内 0.2.9 产物仅为回归取证快照。
 - 若后续发布，TM-05 需在干净机复核：冷启动、三档 DPI 越界、核心合并、失败重试（清单见 `docs\RELEASE_CHECKLIST.md`）。
+- 下次发版门禁（2027-01-03 验收补录）：必须对 `dist\VideoMerger-<APP_VERSION>.exe` 版本化副本做冷启动回执（标题版本号 + 退出码 + 启动耗时，证据落 release 目录 `cold-start.json`）；临时目录冒烟出包只用于打包链自检，不计为正式发版回执。
